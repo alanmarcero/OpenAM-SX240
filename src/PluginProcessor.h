@@ -2,6 +2,7 @@
 
 #include "dsp/AnalogEngine.h"
 #include "emu/Sx240Board.h"
+#include "suite/LastSessionState.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
@@ -88,6 +89,8 @@ public:
 
     // Direct step helper for headless verification / snapshot tool
     void runIdleUiCycles(int milliseconds);
+    void markSessionStateDirty() noexcept { lastSession_.markDirty(); }
+    suite::LastSessionState& lastSessionForTesting() noexcept { return lastSession_; }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -140,7 +143,9 @@ private:
     int scopeDecim_ = 0;
 
     std::atomic<int> currentProgram_{ 0 };
+    std::atomic<bool> restoringState_{ false };
     juce::AudioProcessorValueTreeState apvts_;
+    suite::LastSessionState lastSession_{ *this, "OpenAM-SX240" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAmSx240Processor)
 };

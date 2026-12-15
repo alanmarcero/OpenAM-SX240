@@ -203,6 +203,45 @@ int main() {
     std::printf("    SSM2044 Res=99 pure self-oscillation (all DCOs OFF): rms=%.4f peak=%.4f\n", oscL, oscPeak);
     check(oscL > 0.01 && oscPeak > 0.02, "SSM2044 self-oscillates cleanly into sine wave at Resonance=99 with all DCOs off");
 
+    // Verify Release Cancel Pedal (Master P1.6) clamps slow release divisor on SLOSTRNG (A-4)
+    board.pressPanelButtonBriefly(4, 4, 40); // Program 4 = SLOSTRNG (VCA Rel=62)
+    board.stepMicroseconds(150000);
+    uint32_t relNormal = board.getVoiceBoardState().upperVcaEgDiv[2];
+    board.setReleaseCancelPedal(true);
+    board.stepMicroseconds(50000);
+    uint32_t relClamped = board.getVoiceBoardState().upperVcaEgDiv[2];
+    board.setReleaseCancelPedal(false);
+    board.stepMicroseconds(40000);
+    std::printf("    Release Cancel Pedal (P1.6) on SLOSTRNG: normal relDiv=%u -> clamped=%u\n", relNormal, relClamped);
+    check(relNormal > 500 && relClamped < 150, "Master 8031 P1.6 Release Cancel pedal clamps 8253 release divisor");
+
+    // Verify full MachineSnapshot preserves active patch (A-4 SLOSTRNG) and unsaved live edits across restart!
+    uint8_t ccCutoffEdit[3] = { 0xB0, 74, 88 };
+    board.sendMidiMessage(ccCutoffEdit, 3);
+    board.stepMicroseconds(30000);
+    const auto beforeSnap = board.saveSnapshot();
+    const auto beforeVb = board.getVoiceBoardState();
+    const std::string beforeVfd = board.decodeVfdAscii();
+
+    Sx240Board restoredBoard;
+    restoredBoard.loadSysexFileToNvram("roms/factpres.syx");
+    restoredBoard.loadRomFiles("roms/sx240mst.bin", "roms/sx240slv.bin");
+    restoredBoard.loadSnapshot(beforeSnap);
+    restoredBoard.stepMicroseconds(5000);
+    const auto afterVb = restoredBoard.getVoiceBoardState();
+    const std::string afterVfd = restoredBoard.decodeVfdAscii();
+    std::printf("    Snapshot check: VFD '%s'->'%s', resDac %u->%u, cutDac %u->%u, latch2030 0x%02X->0x%02X, gate 0x%02X->0x%02X\n",
+                beforeVfd.c_str(), afterVfd.c_str(), beforeVb.shDac[0x23], afterVb.shDac[0x23],
+                beforeVb.shDac[0x22], afterVb.shDac[0x22], beforeVb.latch2030, afterVb.latch2030,
+                beforeVb.gateLatch, afterVb.gateLatch);
+    check(afterVfd == beforeVfd, "MachineSnapshot preserves active VFD / patch across restart");
+    check(afterVb.upperVcaEgDiv[2] == beforeVb.upperVcaEgDiv[2], "MachineSnapshot preserves 8253 EG divisors across restart");
+    check(afterVb.shDac[0x23] == beforeVb.shDac[0x23]
+          && afterVb.shDac[0x22] == beforeVb.shDac[0x22]
+          && (afterVb.latch2030 & 0xF0) == (beforeVb.latch2030 & 0xF0),
+          "MachineSnapshot preserves static filter/latch live edits across restart");
+    check(afterVb.gateLatch == 0, "MachineSnapshot clears gateLatch on restore to prevent stuck notes");
+
     // Verify Stock Kawai Master ROM also boots cleanly!
     Sx240Board stockBoard;
     stockBoard.loadSysexFileToNvram("roms/factpres.syx");

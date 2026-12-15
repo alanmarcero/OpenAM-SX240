@@ -57,6 +57,124 @@ public:
     size_t romSize() const { return romSize_; }
 
     // Serialization for state save/restore
+    struct State {
+        std::array<uint8_t, 128> iram{};
+        uint16_t pc = 0;
+        uint8_t sp = 0x07;
+        uint8_t dpl = 0;
+        uint8_t dph = 0;
+        uint8_t pcon = 0;
+        uint8_t tcon = 0;
+        uint8_t tmod = 0;
+        uint8_t tl0 = 0, th0 = 0;
+        uint8_t tl1 = 0, th1 = 0;
+        uint8_t scon = 0;
+        uint8_t sbufRx = 0;
+        uint8_t sbufTx = 0;
+        uint8_t ie = 0;
+        uint8_t ip = 0;
+        uint8_t psw = 0;
+        uint8_t acc = 0;
+        uint8_t b = 0;
+        std::array<uint8_t, 4> portLatch{ 0xFF, 0xFF, 0xFF, 0xFF };
+        uint8_t irqInService = 0;
+        uint8_t blockIrqOneInst = 0;
+        uint8_t int0Pin = 1;
+        uint8_t int1Pin = 1;
+        uint8_t txActive = 0;
+        int32_t txDivCounter = 0;
+        int32_t txBitsLeft = 0;
+        uint8_t txShiftByte = 0;
+        std::array<uint8_t, 1024> rxFifo{};
+        int32_t rxHead = 0, rxTail = 0;
+        uint8_t rxImmediateMode = 0;
+        uint8_t rxActive = 0;
+        int32_t rxDivCounter = 0;
+        int32_t rxBitsLeft = 0;
+        uint8_t rxShiftByte = 0;
+        uint64_t totalCycles = 0;
+    };
+
+    State saveState() const {
+        State s;
+        s.iram = iram_;
+        s.pc = pc_;
+        s.sp = sp_;
+        s.dpl = dpl_;
+        s.dph = dph_;
+        s.pcon = pcon_;
+        s.tcon = tcon_;
+        s.tmod = tmod_;
+        s.tl0 = tl0_; s.th0 = th0_;
+        s.tl1 = tl1_; s.th1 = th1_;
+        s.scon = scon_;
+        s.sbufRx = sbufRx_;
+        s.sbufTx = sbufTx_;
+        s.ie = ie_;
+        s.ip = ip_;
+        s.psw = psw_;
+        s.acc = acc_;
+        s.b = b_;
+        s.portLatch = portLatch_;
+        s.irqInService = irqInService_;
+        s.blockIrqOneInst = blockIrqOneInst_ ? 1 : 0;
+        s.int0Pin = int0Pin_ ? 1 : 0;
+        s.int1Pin = int1Pin_ ? 1 : 0;
+        s.txActive = txActive_ ? 1 : 0;
+        s.txDivCounter = txDivCounter_;
+        s.txBitsLeft = txBitsLeft_;
+        s.txShiftByte = txShiftByte_;
+        s.rxFifo = rxFifo_;
+        s.rxHead = rxHead_;
+        s.rxTail = rxTail_;
+        s.rxImmediateMode = rxImmediateMode_ ? 1 : 0;
+        s.rxActive = rxActive_ ? 1 : 0;
+        s.rxDivCounter = rxDivCounter_;
+        s.rxBitsLeft = rxBitsLeft_;
+        s.rxShiftByte = rxShiftByte_;
+        s.totalCycles = totalCycles_;
+        return s;
+    }
+
+    void loadState(const State& s) {
+        iram_ = s.iram;
+        pc_ = s.pc;
+        sp_ = s.sp;
+        dpl_ = s.dpl;
+        dph_ = s.dph;
+        pcon_ = s.pcon;
+        tcon_ = s.tcon;
+        tmod_ = s.tmod;
+        tl0_ = s.tl0; th0_ = s.th0;
+        tl1_ = s.tl1; th1_ = s.th1;
+        scon_ = s.scon;
+        sbufRx_ = s.sbufRx;
+        sbufTx_ = s.sbufTx;
+        ie_ = s.ie;
+        ip_ = s.ip;
+        psw_ = s.psw;
+        acc_ = s.acc;
+        b_ = s.b;
+        portLatch_ = s.portLatch;
+        irqInService_ = s.irqInService;
+        blockIrqOneInst_ = (s.blockIrqOneInst != 0);
+        int0Pin_ = (s.int0Pin != 0);
+        int1Pin_ = (s.int1Pin != 0);
+        txActive_ = (s.txActive != 0);
+        txDivCounter_ = s.txDivCounter;
+        txBitsLeft_ = s.txBitsLeft;
+        txShiftByte_ = s.txShiftByte;
+        rxFifo_ = s.rxFifo;
+        rxHead_ = s.rxHead & kRxFifoMask;
+        rxTail_ = s.rxTail & kRxFifoMask;
+        rxImmediateMode_ = (s.rxImmediateMode != 0);
+        rxActive_ = (s.rxActive != 0);
+        rxDivCounter_ = s.rxDivCounter;
+        rxBitsLeft_ = s.rxBitsLeft;
+        rxShiftByte_ = s.rxShiftByte;
+        totalCycles_ = s.totalCycles;
+    }
+
     void setPcForTest(uint16_t pc) { pc_ = pc; }
 
 private:

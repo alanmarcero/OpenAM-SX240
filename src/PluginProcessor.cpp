@@ -45,7 +45,8 @@ constexpr CcParamDef kCcParams[] = {
 };
 
 constexpr uint32_t kStateMagic = 0x53583234u; // 'SX24'
-constexpr uint32_t kStateVersion = 1u;
+constexpr uint32_t kStateVersionV1 = 1u;
+constexpr uint32_t kStateVersion = 2u;
 
 } // namespace
 
@@ -77,9 +78,11 @@ OpenAmSx240Processor::OpenAmSx240Processor()
     });
 
     autoDiscoverRomsAndPresets();
+    lastSession_.initialize();
 }
 
 OpenAmSx240Processor::~OpenAmSx240Processor() {
+    lastSession_.shutdown();
     apvts_.removeParameterListener("master_vol", this);
     for (const auto& p : kCcParams) {
         apvts_.removeParameterListener(p.id, this);
@@ -190,6 +193,8 @@ bool OpenAmSx240Processor::loadSysexFile(const juce::File& syxFile) {
         // Warm-reset so Master reloads the active patch into Slave immediately
         board_.reset(false);
         statusText_ = "LOADED SYSEX: " + syxFile.getFileName().toStdString();
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
     }
     return ok;
 }
@@ -205,6 +210,8 @@ bool OpenAmSx240Processor::savePatchesSysexFile(const juce::File& outFile) {
 }
 
 void OpenAmSx240Processor::parameterChanged(const juce::String& parameterID, float newValue) {
+    if (restoringState_.load(std::memory_order_acquire))
+        return;
     if (parameterID == "master_vol") {
         std::lock_guard<std::mutex> lock(boardMutex_);
         analog_.setMasterVolume(newValue);
@@ -340,11 +347,15 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
                     board_.sendMidiMessage(raw, size_t(sz));
                 } else if (msg.isController() && sz >= 3) {
                     enqueuePacedCc(raw[1], raw[2], uint8_t(raw[0] & 0x0F));
+                    lastSession_.markDirty();
                 } else if (msg.isProgramChange() && sz >= 2) {
                     currentProgram_.store(std::clamp(int(raw[1]), 0, 47));
                     board_.sendMidiMessage(raw, size_t(sz));
+                    lastSession_.markDirty();
                 } else {
                     board_.sendMidiMessage(raw, size_t(sz));
+                    if (msg.isSysEx())
+                        lastSession_.markDirty();
                 }
             }
             ++midiIt;
@@ -416,7 +427,26 @@ const juce::String OpenAmSx240Processor::getProgramName(int index) {
 }
 
 void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
+    auto apvtsState = apvts_.copyState();
+    juce::String apvtsXmlStr;
+    if (auto xml = apvtsState.createXml())
+        apvtsXmlStr = xml->toString();
+
     std::lock_guard<std::mutex> lock(boardMutex_);
+    // Settle any in-flight UI button sequence or CC mailbox before snapshotting hardware state
+    if (board_.isReady() && (!buttonSeq_.empty() || seqHolding_ || !ccQueue_.empty())) {
+        int remainUs = 250000;
+        while (remainUs > 0 && (!buttonSeq_.empty() || seqHolding_ || !ccQueue_.empty())) {
+            int s = std::min(remainUs, 1000);
+            pumpDeferredActions(s);
+            board_.stepMicroseconds(s);
+            remainUs -= s;
+        }
+        // Run an extra 20 ms so Master->Slave finishes latching DACs & VFD
+        for (int i = 0; i < 20; ++i)
+            board_.stepMicroseconds(1000);
+    }
+
     juce::MemoryOutputStream out(destData, false);
     out.writeInt(int(kStateMagic));
     out.writeInt(int(kStateVersion));
@@ -426,14 +456,27 @@ void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
     out.writeBool(hostClockSync_);
     const auto& nv = board_.nvram();
     out.write(nv.data(), nv.size());
+
+    // V2 extensions: active program index, APVTS parameters, and full dual-8031 live machine snapshot
+    out.writeInt(currentProgram_.load());
+    out.writeString(apvtsXmlStr);
+    const bool hasSnap = board_.isReady();
+    out.writeBool(hasSnap);
+    if (hasSnap) {
+        const auto snap = board_.saveSnapshot();
+        out.writeInt(int(sizeof(snap)));
+        out.write(&snap, sizeof(snap));
+    }
 }
 
 void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes) {
+    if (lastSession_.shouldIgnoreIncomingState())
+        return;
     if (!data || sizeInBytes < 20) return;
     juce::MemoryInputStream in(data, size_t(sizeInBytes), false);
     uint32_t magic = uint32_t(in.readInt());
     uint32_t ver = uint32_t(in.readInt());
-    if (magic != kStateMagic || ver != kStateVersion) return;
+    if (magic != kStateMagic || (ver != kStateVersionV1 && ver != kStateVersion)) return;
 
     int fw = in.readInt();
     float vol = in.readFloat();
@@ -441,36 +484,99 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
     bool clkSync = in.readBool();
 
     std::array<uint8_t, 8192> nv{};
-    if (in.read(nv.data(), int(nv.size())) == int(nv.size())) {
+    if (in.read(nv.data(), int(nv.size())) != int(nv.size()))
+        return;
+
+    int restoredProgram = 0;
+    juce::String apvtsXmlStr;
+    bool hasSnap = false;
+    sx240::Sx240Board::MachineSnapshot snap{};
+    if (ver >= kStateVersion && !in.isExhausted()) {
+        restoredProgram = std::clamp(in.readInt(), 0, 47);
+        apvtsXmlStr = in.readString();
+        hasSnap = in.readBool();
+        if (hasSnap) {
+            const int snapSize = in.readInt();
+            if (snapSize == int(sizeof(snap)) && in.read(&snap, sizeof(snap)) == int(sizeof(snap))) {
+                hasSnap = true;
+            } else {
+                hasSnap = false;
+            }
+        }
+    }
+
+    {
+        auto suppressDirty = lastSession_.suppressMarkingDirty();
+        restoringState_.store(true, std::memory_order_release);
+        if (apvtsXmlStr.isNotEmpty()) {
+            if (auto xml = juce::XmlDocument::parse(apvtsXmlStr)) {
+                if (xml->hasTagName(apvts_.state.getType()))
+                    apvts_.replaceState(juce::ValueTree::fromXml(*xml));
+            }
+        }
+        restoringState_.store(false, std::memory_order_release);
+
         std::lock_guard<std::mutex> lock(boardMutex_);
+        ccQueue_.clear();
+        ccCooldownUs_ = 0;
+        buttonSeq_.clear();
+        seqWaitUs_ = 0;
+        seqHolding_ = false;
+        uiKeys_.fill(false);
+        midiKeys_.fill(false);
+
+        currentProgram_.store(restoredProgram);
         board_.setNvram(nv.data(), nv.size());
         board_.setMemoryProtectRelease(memRel);
+        analog_.reset();
         analog_.setMasterVolume(vol);
         hostClockSync_ = clkSync;
+
         FirmwareVariant targetFw = (fw == 1 && !stockMasterRom_.empty())
                                  ? FirmwareVariant::Stock : FirmwareVariant::Tauntek;
         const auto& mRom = (targetFw == FirmwareVariant::Stock && !stockMasterRom_.empty())
                          ? stockMasterRom_ : tauntekMasterRom_;
         if (!mRom.empty() && !slaveRom_.empty()) {
-            activeFirmware_ = targetFw;
-            board_.loadRoms(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size());
+            if (!board_.isReady() || activeFirmware_ != targetFw || !hasSnap) {
+                activeFirmware_ = targetFw;
+                board_.loadRoms(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size());
+            }
+            if (hasSnap && board_.isReady()) {
+                board_.loadSnapshot(snap);
+            }
         }
     }
+
+    lastSession_.onExternalStateRestored();
 }
 
 void OpenAmSx240Processor::uiSetPanelButton(int row, int bit, bool pressed) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    board_.setPanelButton(row, bit, pressed);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        board_.setPanelButton(row, bit, pressed);
+    }
+    if (!pressed) {
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
+    }
 }
 
 void OpenAmSx240Processor::uiPressPanelButton(int row, int bit, int holdMs) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    board_.pressPanelButtonBriefly(row, bit, holdMs);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        board_.pressPanelButtonBriefly(row, bit, holdMs);
+    }
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenAmSx240Processor::uiQueueWheel(int steps) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    board_.queueWheelDelta(steps);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        board_.queueWheelDelta(steps);
+    }
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenAmSx240Processor::uiSetPitchBendLever(float val) {
@@ -486,18 +592,31 @@ void OpenAmSx240Processor::uiSetKey(int key0to60, bool down) {
 }
 
 void OpenAmSx240Processor::uiSetMemoryProtectRelease(bool writeEnabled) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    board_.setMemoryProtectRelease(writeEnabled);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        board_.setMemoryProtectRelease(writeEnabled);
+    }
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenAmSx240Processor::uiSetHostClockSync(bool enabled) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    hostClockSync_ = enabled;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        hostClockSync_ = enabled;
+    }
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenAmSx240Processor::uiSetMasterVolume(float vol) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    analog_.setMasterVolume(vol);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        analog_.setMasterVolume(vol);
+    }
+    if (auto* p = apvts_.getParameter("master_vol"))
+        p->setValueNotifyingHost(p->convertTo0to1(std::clamp(vol, 0.0f, 1.25f)));
+    lastSession_.markDirty();
 }
 
 void OpenAmSx240Processor::uiSelectProgram(int prog0to47) {
@@ -505,10 +624,14 @@ void OpenAmSx240Processor::uiSelectProgram(int prog0to47) {
     currentProgram_.store(prog0to47);
     int bank = prog0to47 / 8; // 0..5 -> Bank A..F -> row 3, bits 7..2
     int num = prog0to47 % 8;  // 0..7 -> Num 1..8  -> row 4, bits 7..0
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    buttonSeq_.clear();
-    buttonSeq_.push_back({ 3, 7 - bank, 32000, 28000 });
-    buttonSeq_.push_back({ 4, 7 - num,  32000, 20000 });
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        buttonSeq_.clear();
+        buttonSeq_.push_back({ 3, 7 - bank, 32000, 28000 });
+        buttonSeq_.push_back({ 4, 7 - num,  32000, 20000 });
+    }
+    updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenAmSx240Processor::uiSelectParamMatrixCell(int targetIdx0to41) {
@@ -561,21 +684,29 @@ void OpenAmSx240Processor::uiSelectParamMatrixCell(int targetIdx0to41) {
 }
 
 void OpenAmSx240Processor::uiSwitchFirmware(FirmwareVariant variant) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    const auto& mRom = (variant == FirmwareVariant::Stock) ? stockMasterRom_ : tauntekMasterRom_;
-    if (mRom.empty() || slaveRom_.empty()) return;
-    activeFirmware_ = variant;
-    board_.loadRoms(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size());
-    analog_.reset();
-    statusText_ = (activeFirmware_ == FirmwareVariant::Tauntek)
-                ? "TAUNTEK OS + SLAVE READY" : "STOCK 1984 OS READY";
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        const auto& mRom = (variant == FirmwareVariant::Stock) ? stockMasterRom_ : tauntekMasterRom_;
+        if (mRom.empty() || slaveRom_.empty()) return;
+        activeFirmware_ = variant;
+        board_.loadRoms(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size());
+        analog_.reset();
+        statusText_ = (activeFirmware_ == FirmwareVariant::Tauntek)
+                    ? "TAUNTEK OS + SLAVE READY" : "STOCK 1984 OS READY";
+    }
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenAmSx240Processor::uiReboot(bool coldReset) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    if (!board_.isReady()) return;
-    board_.reset(coldReset);
-    analog_.reset();
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        if (!board_.isReady()) return;
+        board_.reset(coldReset);
+        analog_.reset();
+    }
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 OpenAmSx240Processor::UiSnapshot OpenAmSx240Processor::getUiSnapshot() const {
