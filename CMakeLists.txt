@@ -1,0 +1,127 @@
+# OpenAM-SX240 — Hardware-Level Kawai SX-240 Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
+cmake_minimum_required(VERSION 3.22)
+
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
+    if(NOT CMAKE_OSX_ARCHITECTURES)
+        set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
+    endif()
+endif()
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" SX240_VERSION LIMIT_COUNT 1)
+string(STRIP "${SX240_VERSION}" SX240_VERSION)
+
+project(OpenAMSX240 VERSION ${SX240_VERSION} LANGUAGES C CXX)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Pure C++17 hardware emulator + analog DSP core (no JUCE dependency)
+add_library(sx240_core STATIC
+    emu/Cpu8051.cpp
+    emu/Sx240Board.cpp
+    dsp/AnalogEngine.cpp)
+target_include_directories(sx240_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(sx240_core PRIVATE /O2 /W3)
+else()
+    target_compile_options(sx240_core PRIVATE -O3 -Wall -Wextra)
+endif()
+
+# Headless hardware & CPU unit tests
+option(SX240_BUILD_TESTS "Build 8051 CPU and SX-240 hardware tests" ON)
+if(SX240_BUILD_TESTS)
+    add_executable(test_8051 tests/test_8051.cpp)
+    target_link_libraries(test_8051 PRIVATE sx240_core)
+
+    add_executable(test_sx240_hw tests/test_sx240_hw.cpp)
+    target_link_libraries(test_sx240_hw PRIVATE sx240_core)
+endif()
+
+option(SX240_BUILD_PLUGIN "Build JUCE VST3 / Standalone plugin" ON)
+if(SX240_BUILD_PLUGIN)
+    set(SX240_JUCE_DIR "" CACHE PATH "Path to local JUCE 8 checkout (empty: fetch from GitHub)")
+    if(SX240_JUCE_DIR)
+        add_subdirectory(${SX240_JUCE_DIR} juce)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(juce
+            GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+            GIT_TAG 8.0.9
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(juce)
+    endif()
+
+    set(SX240_FORMATS "" CACHE STRING "Plugin formats (default: VST3 Standalone; AU on macOS; LV2 on Linux)")
+    if(SX240_FORMATS)
+        set(FORMATS ${SX240_FORMATS})
+    else()
+        set(FORMATS VST3 Standalone)
+        if(APPLE)
+            list(APPEND FORMATS AU)
+        elseif(UNIX)
+            list(APPEND FORMATS LV2)
+        endif()
+    endif()
+
+    juce_add_plugin(OpenAMSX240
+        PRODUCT_NAME "OpenAM-SX240"
+        COMPANY_NAME "Alan Marcero"
+        BUNDLE_ID "com.alanmarcero.openamsx240"
+        PLUGIN_MANUFACTURER_CODE Amrc
+        PLUGIN_CODE S240
+        FORMATS ${FORMATS}
+        IS_SYNTH TRUE
+        NEEDS_MIDI_INPUT TRUE
+        NEEDS_MIDI_OUTPUT TRUE
+        IS_MIDI_EFFECT FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        COPY_PLUGIN_AFTER_BUILD FALSE
+        VST3_CATEGORIES Instrument Synth
+        AU_MAIN_TYPE kAudioUnitType_MusicDevice
+        LV2URI "https://github.com/alanmarcero/OpenAM-SX240"
+        MICROPHONE_PERMISSION_ENABLED FALSE)
+
+    set(SX240_PLUGIN_SOURCES
+        src/PluginProcessor.cpp
+        src/PluginEditor.cpp
+        src/ui/Sx240Panel.cpp)
+
+    target_sources(OpenAMSX240 PRIVATE ${SX240_PLUGIN_SOURCES})
+    target_include_directories(OpenAMSX240 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+    target_compile_definitions(OpenAMSX240 PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_REPORT_APP_USAGE=0)
+    target_link_libraries(OpenAMSX240
+        PRIVATE
+            sx240_core
+            juce::juce_audio_utils
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    option(SX240_SNAPSHOT "Build headless UI screenshot and verification tool" ON)
+    if(SX240_SNAPSHOT)
+        juce_add_console_app(OpenAmSx240Shot PRODUCT_NAME "OpenAmSx240Shot")
+        target_sources(OpenAmSx240Shot PRIVATE tools/snapshot.cpp ${SX240_PLUGIN_SOURCES})
+        target_include_directories(OpenAmSx240Shot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+        target_compile_definitions(OpenAmSx240Shot PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_DISPLAY_SPLASH_SCREEN=0
+            JUCE_REPORT_APP_USAGE=0
+            JUCE_STANDALONE_APPLICATION=1
+            JucePlugin_Build_Standalone=0
+            JUCE_MODAL_LOOPS_PER_PERFORM=1
+            JUCE_MODAL_LOOPS_PERMITTED=1)
+        target_link_libraries(OpenAmSx240Shot PRIVATE
+            sx240_core
+            juce::juce_audio_utils
+            juce::juce_recommended_config_flags)
+    endif()
+endif()

@@ -1,0 +1,32 @@
+# Build directories
+build/
+build-*/
+out/
+*.obj
+*.o
+*.lib
+*.a
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.exp
+
+# User ROM dumps and SysEx banks (never commit copyrighted firmware binaries)
+roms/*.bin
+roms/*.rom
+roms/*.hex
+roms/*.syx
+roms/*.zip
+!roms/README.md
+
+# Audio test artifacts
+*.wav
+tests/*.png
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
