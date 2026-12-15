@@ -24,6 +24,7 @@ add_library(sx240_core STATIC
     emu/Cpu8051.cpp
     emu/Sx240Board.cpp
     dsp/AnalogEngine.cpp)
+set_target_properties(sx240_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_include_directories(sx240_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(sx240_core PRIVATE /O2 /W3)
