@@ -37,6 +37,9 @@ if(SX240_BUILD_TESTS)
     add_executable(test_8051 tests/test_8051.cpp)
     target_link_libraries(test_8051 PRIVATE sx240_core)
 
+    add_executable(test_analog_circuits tests/test_analog_circuits.cpp)
+    target_link_libraries(test_analog_circuits PRIVATE sx240_core)
+
     add_executable(test_sx240_hw tests/test_sx240_hw.cpp)
     target_link_libraries(test_sx240_hw PRIVATE sx240_core)
 endif()
