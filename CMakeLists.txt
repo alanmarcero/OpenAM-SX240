@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
     if(NOT CMAKE_OSX_ARCHITECTURES)
         set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
     endif()
@@ -24,10 +24,12 @@ add_library(sx240_core STATIC
     emu/Cpu8051.cpp
     emu/Sx240Board.cpp
     dsp/AnalogEngine.cpp)
-target_include_directories(sx240_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
+    target_include_directories(sx240_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(sx240_core PRIVATE /O2 /W3)
 else()
+    # Use -iquote so repo root's VERSION file never shadows C++ <version> on case-insensitive macOS
+    target_compile_options(sx240_core PUBLIC "SHELL:-iquote ${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(sx240_core PRIVATE -O3 -Wall -Wextra)
 endif()
 
@@ -94,7 +96,7 @@ if(SX240_BUILD_PLUGIN)
         src/ui/Sx240Panel.cpp)
 
     target_sources(OpenAMSX240 PRIVATE ${SX240_PLUGIN_SOURCES})
-    target_include_directories(OpenAMSX240 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+    target_include_directories(OpenAMSX240 PRIVATE src)
     target_compile_definitions(OpenAMSX240 PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
@@ -112,7 +114,7 @@ if(SX240_BUILD_PLUGIN)
     if(SX240_SNAPSHOT)
         juce_add_console_app(OpenAmSx240Shot PRODUCT_NAME "OpenAmSx240Shot")
         target_sources(OpenAmSx240Shot PRIVATE tools/snapshot.cpp ${SX240_PLUGIN_SOURCES})
-        target_include_directories(OpenAmSx240Shot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+        target_include_directories(OpenAmSx240Shot PRIVATE src)
         target_compile_definitions(OpenAmSx240Shot PRIVATE
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0

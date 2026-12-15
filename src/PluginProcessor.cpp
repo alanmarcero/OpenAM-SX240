@@ -56,6 +56,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmSx240Processor::create
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "master_vol", 1 }, "Master Volume",
         juce::NormalisableRange<float>(0.0f, 1.25f, 0.01f), 0.85f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "lower_vol", 1 }, "Lower Volume",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f));
 
     for (const auto& p : kCcParams) {
         layout.add(std::make_unique<juce::AudioParameterInt>(
@@ -69,6 +72,7 @@ OpenAmSx240Processor::OpenAmSx240Processor()
       apvts_(*this, nullptr, "SX240Params", createParameterLayout()) {
 
     apvts_.addParameterListener("master_vol", this);
+    apvts_.addParameterListener("lower_vol", this);
     for (const auto& p : kCcParams) {
         apvts_.addParameterListener(p.id, this);
     }
@@ -84,6 +88,7 @@ OpenAmSx240Processor::OpenAmSx240Processor()
 OpenAmSx240Processor::~OpenAmSx240Processor() {
     lastSession_.shutdown();
     apvts_.removeParameterListener("master_vol", this);
+    apvts_.removeParameterListener("lower_vol", this);
     for (const auto& p : kCcParams) {
         apvts_.removeParameterListener(p.id, this);
     }
@@ -217,6 +222,11 @@ void OpenAmSx240Processor::parameterChanged(const juce::String& parameterID, flo
         analog_.setMasterVolume(newValue);
         return;
     }
+    if (parameterID == "lower_vol") {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        analog_.setLowerVolume(newValue);
+        return;
+    }
     for (const auto& p : kCcParams) {
         if (parameterID == p.id) {
             uint8_t val = (p.maxVal == 1) ? (newValue >= 0.5f ? 99 : 0)
@@ -225,6 +235,15 @@ void OpenAmSx240Processor::parameterChanged(const juce::String& parameterID, flo
             enqueuePacedCc(p.cc, val, 0);
             break;
         }
+    }
+}
+
+void OpenAmSx240Processor::applyModWheelLocked(float val) {
+    modWheel_ = std::clamp(val, 0.0f, 1.0f);
+    const bool engage = modWheel_ > 0.10f;
+    if (engage != modWheelEngagedLfo_) {
+        modWheelEngagedLfo_ = engage;
+        board_.setPanelButton(2, 7, engage);
     }
 }
 
@@ -346,6 +365,8 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
                     if (k >= 0 && k < 61) midiKeys_[k] = false;
                     board_.sendMidiMessage(raw, size_t(sz));
                 } else if (msg.isController() && sz >= 3) {
+                    if (raw[1] == 1)
+                        applyModWheelLocked(float(raw[2]) / 127.0f);
                     enqueuePacedCc(raw[1], raw[2], uint8_t(raw[0] & 0x0F));
                     lastSession_.markDirty();
                 } else if (msg.isProgramChange() && sz >= 2) {
@@ -530,6 +551,8 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
         board_.setMemoryProtectRelease(memRel);
         analog_.reset();
         analog_.setMasterVolume(vol);
+        if (auto* lv = apvts_.getRawParameterValue("lower_vol"))
+            analog_.setLowerVolume(lv->load());
         hostClockSync_ = clkSync;
 
         FirmwareVariant targetFw = (fw == 1 && !stockMasterRom_.empty())
@@ -584,6 +607,13 @@ void OpenAmSx240Processor::uiSetPitchBendLever(float val) {
     board_.setPitchBendLever(val);
 }
 
+void OpenAmSx240Processor::uiSetModWheel(float val) {
+    const float clamped = std::clamp(val, 0.0f, 1.0f);
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    applyModWheelLocked(clamped);
+    enqueuePacedCc(1, uint8_t(std::lround(clamped * 127.0f)), 0);
+}
+
 void OpenAmSx240Processor::uiSetKey(int key0to60, bool down) {
     if (key0to60 < 0 || key0to60 >= 61) return;
     std::lock_guard<std::mutex> lock(boardMutex_);
@@ -616,6 +646,17 @@ void OpenAmSx240Processor::uiSetMasterVolume(float vol) {
     }
     if (auto* p = apvts_.getParameter("master_vol"))
         p->setValueNotifyingHost(p->convertTo0to1(std::clamp(vol, 0.0f, 1.25f)));
+    lastSession_.markDirty();
+}
+
+void OpenAmSx240Processor::uiSetLowerVolume(float vol) {
+    const float clamped = std::clamp(vol, 0.0f, 1.0f);
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        analog_.setLowerVolume(clamped);
+    }
+    if (auto* p = apvts_.getParameter("lower_vol"))
+        p->setValueNotifyingHost(p->convertTo0to1(clamped));
     lastSession_.markDirty();
 }
 
@@ -728,7 +769,9 @@ OpenAmSx240Processor::UiSnapshot OpenAmSx240Processor::getUiSnapshot() const {
     snap.hostClockSync = hostClockSync_;
     snap.firmware = activeFirmware_;
     snap.pitchBendLever = board_.pitchBendLever();
+    snap.modWheel = modWheel_;
     snap.masterVolume = analog_.masterVolume();
+    snap.lowerVolume = analog_.lowerVolume();
     for (int k = 0; k < 61; ++k) snap.keysDown[k] = uiKeys_[k] || midiKeys_[k];
     snap.statusText = statusText_;
     return snap;

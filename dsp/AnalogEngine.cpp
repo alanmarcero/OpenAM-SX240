@@ -559,7 +559,7 @@ void AnalogEngine::processSample(const VoiceBoardState& hw, float& outL, float& 
 
     // Normalize Slave's 0xC6/256 VCA scaling (VCA=99 -> dacNorm 0.600) cleanly to 1.0
     double upperBusGain = std::min(1.15, smoothUpperVca_ * (1.0 / 0.60));
-    double lowerBusGain = std::min(1.15, smoothLowerVca_ * (1.0 / 0.60));
+    double lowerBusGain = std::min(1.15, smoothLowerVca_ * (1.0 / 0.60)) * double(lowerVolume_);
 
     upperBus = Ba6110Ota::processVca(upperHpf_.process(upperBus, upperHpfHz, sampleRate_), upperBusGain);
     lowerBus = Ba6110Ota::processVca(lowerHpf_.process(lowerBus, lowerHpfHz, sampleRate_), lowerBusGain);

@@ -5,16 +5,17 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace sx240ui {
 
-// Complete 1:1 hardware-authentic Kawai SX-240 interactive front panel & 61-key keyboard.
-// Every LED and every 16-segment VFD character reflects the live emulated Master 8031 I/O ports!
+// Complete 1:1 hardware-authentic 1984 Kawai SX-240 interactive front panel & 61-key keyboard.
+// Every LED and every 16-segment display character reflects the live emulated Master 8031 I/O ports.
 class Sx240Panel : public juce::Component, private juce::Timer {
 public:
-    static constexpr int kLogicalW = 1280;
-    static constexpr int kLogicalH = 576;
+    static constexpr int kLogicalW = 1440;
+    static constexpr int kLogicalH = 750;
 
     explicit Sx240Panel(OpenAmSx240Processor& proc);
     ~Sx240Panel() override;
@@ -25,6 +26,7 @@ public:
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
+    void mouseDoubleClick(const juce::MouseEvent& e) override;
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseExit(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
@@ -32,20 +34,22 @@ public:
     bool keyPressed(const juce::KeyPress& key) override;
     bool keyStateChanged(bool isKeyDown) override;
 
-    // Force immediate snapshot refresh (useful for headless screenshot tool!)
     void refreshSnapshot();
+    void setSnapshotOverride(std::optional<OpenAmSx240Processor::UiSnapshot> snap);
 
 private:
+    enum class CapStyle { Cream, Taupe, Cyan, Amber, CursorLeft, CursorUpDown, CursorRight };
+
     struct HwButton {
         juce::String label;
         juce::String subLabel;
         juce::Rectangle<float> rect;
-        int row = -1;       // Switch matrix row 0..5 (0x2100..0x2105)
-        int bit = -1;       // Switch bit 0..7
-        int ledByte = -1;   // Panel LED byte 0..7 (0x2400..0x2407)
-        int ledBit = -1;    // Panel LED bit 0..7
-        juce::Colour accent = juce::Colour(0xFF3A424E);
-        bool isMomentaryHold = false; // e.g., FAST or MOD button
+        int row = -1;
+        int bit = -1;
+        int ledByte = -1;
+        int ledBit = -1;
+        CapStyle style = CapStyle::Cream;
+        bool isMomentaryHold = false;
     };
 
     struct UtilButton {
@@ -56,19 +60,29 @@ private:
 
     void timerCallback() override;
     void buildGeometry();
+    void buildSurfaceCache();
 
     // Drawing helpers
     void paintTopBar(juce::Graphics& g);
+    void paintRearLegend(juce::Graphics& g);
     void paintMainDeck(juce::Graphics& g);
+    void paintKawaiLogo(juce::Graphics& g, juce::Rectangle<float> r);
+    void paintSx240Logo(juce::Graphics& g, juce::Rectangle<float> r);
+    void paintFaderSection(juce::Graphics& g);
+    void paintFaderCap(juce::Graphics& g, juce::Rectangle<float> track, float norm01, bool dragging);
+    void paintDataWheel(juce::Graphics& g);
+    void paintMemProtectSwitch(juce::Graphics& g);
     void paintParameterMatrix(juce::Graphics& g);
     void paintBottomKeyboardDeck(juce::Graphics& g);
-    void paintDataWheel(juce::Graphics& g);
     void paintPitchBender(juce::Graphics& g);
-    void paintLed(juce::Graphics& g, juce::Point<float> c, float radius, bool on,
-                  juce::Colour onColor = juce::Colour(0xFFFF3026));
+    void paintModWheel(juce::Graphics& g);
+    void paintNamingStrip(juce::Graphics& g);
+    void paintKeyboard(juce::Graphics& g);
+    void paintLed(juce::Graphics& g, juce::Point<float> c, float radius, bool on, juce::Colour onColor);
     void paintHwButton(juce::Graphics& g, const HwButton& b, bool pressed, bool hovered);
 
-    // Hit testing
+    // Hit testing & coordinate conversion
+    juce::Point<float> toLogical(juce::Point<float> p) const;
     int hitTestHwButton(juce::Point<float> p) const;
     int hitTestUtilButton(juce::Point<float> p) const;
     int hitTestParamCell(juce::Point<float> p) const;
@@ -82,17 +96,24 @@ private:
 
     OpenAmSx240Processor& proc_;
     OpenAmSx240Processor::UiSnapshot snap_;
+    std::optional<OpenAmSx240Processor::UiSnapshot> snapshotOverride_;
 
-    // Layout geometry in logical coordinates (1280 x 576)
+    // Pre-rendered chassis surface (charcoal micro-grain steel + brushed bronze cheeks)
+    juce::Image surfaceCache_;
+
+    // Layout geometry in logical coordinates (1440 x 750)
     juce::Rectangle<float> topBarRect_;
     juce::Rectangle<float> vfdRect_;
     juce::Rectangle<float> wheelRect_;
+    juce::Rectangle<float> volSliderRect_;
+    juce::Rectangle<float> lowerSliderRect_;
     juce::Rectangle<float> memProtectRect_;
     juce::Rectangle<float> benderRect_;
-    juce::Rectangle<float> volKnobRect_;
+    juce::Rectangle<float> modWheelRect_;
     juce::Rectangle<float> scopeRect_;
     juce::Rectangle<float> voiceLedsRect_;
     juce::Rectangle<float> matrixAreaRect_;
+    juce::Rectangle<float> namingStripRect_;
     juce::Rectangle<float> keyboardRect_;
 
     std::vector<HwButton> hwButtons_;
@@ -111,9 +132,9 @@ private:
     float lastDragY_ = 0.0f;
 
     bool draggingBender_ = false;
+    bool draggingMod_ = false;
     bool draggingVol_ = false;
-    float volDragStartVal_ = 0.85f;
-    float volDragStartY_ = 0.0f;
+    bool draggingLowerVol_ = false;
 
     int mouseKeyDown_ = -1;
     std::array<bool, 61> qwertyKeys_{};

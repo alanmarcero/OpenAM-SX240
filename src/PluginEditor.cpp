@@ -6,8 +6,8 @@ OpenAmSx240Editor::OpenAmSx240Editor(OpenAmSx240Processor& proc)
     setResizable(true, true);
     getConstrainer()->setFixedAspectRatio(double(sx240ui::Sx240Panel::kLogicalW) /
                                           double(sx240ui::Sx240Panel::kLogicalH));
-    setResizeLimits(896, 403, 1920, 864);
-    setSize(sx240ui::Sx240Panel::kLogicalW, sx240ui::Sx240Panel::kLogicalH);
+    setResizeLimits(960, 500, 2160, 1125);
+    setSize(1280, 667);
 }
 
 void OpenAmSx240Editor::resized() {
