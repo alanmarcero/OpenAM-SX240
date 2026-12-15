@@ -589,6 +589,69 @@ void Sx240Board::setNvram(const uint8_t* data, size_t size) {
     std::memcpy(nvram_.data(), data, n);
 }
 
+Sx240Board::MachineSnapshot Sx240Board::saveSnapshot() const {
+    MachineSnapshot s;
+    s.master = master_.saveState();
+    s.slave = slave_.saveState();
+    s.nvram = nvram_;
+    s.slaveRam = slaveRam_;
+    for (size_t i = 0; i < pits_.size(); ++i)
+        s.pits[i] = pits_[i].saveState();
+    s.shDac = shDac_;
+    s.latch2030 = latch2030_;
+    s.latch2038 = latch2038_;
+    s.memProtectRelease = memProtectRelease_ ? 1 : 0;
+    s.pitchBendLever = pitchBendLever_;
+    s.pitchBendTarget8 = pitchBendTarget8_;
+    s.int0AccumUs = int0AccumUs_;
+    s.panel = panel_;
+    s.stage24 = stage24_;
+    s.stage25 = stage25_;
+    s.stage26 = stage26_;
+    s.stage27 = stage27_;
+    s.lastDispHighByte = lastDispHighByte_;
+    return s;
+}
+
+void Sx240Board::loadSnapshot(const MachineSnapshot& s) {
+    nvram_ = s.nvram;
+    slaveRam_ = s.slaveRam;
+    for (size_t i = 0; i < pits_.size(); ++i)
+        pits_[i].loadState(s.pits[i]);
+    shDac_ = s.shDac;
+    latch2030_ = s.latch2030;
+    latch2038_ = s.latch2038;
+    gateLatch_ = 0; // Ensure no stuck gates on restore
+    panelSwitches_.fill(0);
+    keyMatrix_.fill(0);
+    timedPresses_.clear();
+    wheelQueue_ = 0;
+    wheelPhase_ = 0;
+    wheelT1_ = false;
+    wheelT0_ = false;
+    extClkPulseUs_ = 0;
+    coldResetPin_ = false;
+    releaseCancelPedal_ = false;
+    memProtectRelease_ = (s.memProtectRelease != 0);
+    pitchBendLever_ = s.pitchBendLever;
+    pitchBendTarget8_ = s.pitchBendTarget8;
+    int0AccumUs_ = s.int0AccumUs;
+    panel_ = s.panel;
+    stage24_ = s.stage24;
+    stage25_ = s.stage25;
+    stage26_ = s.stage26;
+    stage27_ = s.stage27;
+    lastDispHighByte_ = s.lastDispHighByte;
+    master_.loadState(s.master);
+    slave_.loadState(s.slave);
+    if (isReady()) {
+        // Ask Master firmware to release any notes that happened to be held when state was saved
+        const uint8_t allNotesOff[3] = { 0xB0, 123, 0 };
+        sendMidiMessage(allNotesOff, 3);
+        stepMicroseconds(15000);
+    }
+}
+
 std::string Sx240Board::decodeVfdAscii() const {
     std::string out(8, ' ');
     // Column 7 is leftmost digit, Column 0 is rightmost digit!

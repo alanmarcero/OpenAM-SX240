@@ -76,6 +76,8 @@ public:
     }
 
     const Channel& channel(int idx) const { return ch_[idx & 3]; }
+    std::array<Channel, 3> saveState() const { return ch_; }
+    void loadState(const std::array<Channel, 3>& state) { ch_ = state; }
 
 private:
     std::array<Channel, 3> ch_{};

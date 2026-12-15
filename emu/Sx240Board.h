@@ -115,6 +115,29 @@ public:
     const std::array<uint8_t, 8192>& nvram() const { return nvram_; }
     void setNvram(const uint8_t* data, size_t size);
 
+    // Full machine snapshot (dual 8031 CPUs, NVRAM, Slave RAM, 10x 8253 PITs, 48x S&H DACs,
+    // control latches, and VFD/LED panel state) so unsaved edits & active patch survive restarts.
+    struct MachineSnapshot {
+        Cpu8051::State master{};
+        Cpu8051::State slave{};
+        std::array<uint8_t, 8192> nvram{};
+        std::array<uint8_t, 2048> slaveRam{};
+        std::array<std::array<Pit8253::Channel, 3>, 10> pits{};
+        std::array<uint16_t, 48> shDac{};
+        uint8_t latch2030 = 0;
+        uint8_t latch2038 = 0;
+        uint8_t memProtectRelease = 1;
+        float pitchBendLever = 0.0f;
+        uint8_t pitchBendTarget8 = 0x80;
+        int32_t int0AccumUs = 0;
+        PanelHardwareState panel{};
+        std::array<uint8_t, 8> stage24{}, stage25{}, stage26{}, stage27{};
+        uint8_t lastDispHighByte = 0;
+    };
+
+    MachineSnapshot saveSnapshot() const;
+    void loadSnapshot(const MachineSnapshot& snap);
+
     // Helper: decode current 8-character VFD display to human-readable ASCII string (left-to-right!)
     std::string decodeVfdAscii() const;
 
