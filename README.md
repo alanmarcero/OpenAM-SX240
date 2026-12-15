@@ -43,10 +43,11 @@ You can also load ROMs or `.syx` banks at runtime with the **LOAD ROM** and **LO
 
 ![OpenAM-SX240 live parameter editing on the 16-segment VFD](docs/screenshots/param_edit.png)
 
-- 8-character 16-segment VFD rendered directly from Master CPU ports `0x2600..0x2707`; click the display to open the 48-patch Bank A-F browser.
-- 2x21 parameter matrix with every LED driven from Master ports `0x2501..0x2506`; click any cell to jump straight to that parameter, or navigate with `<`, `^/v`, `>`, `FAST`, and the quadrature Data Entry wheel.
+- 8-character 16-segment crimson-red LED `IDENTIFIER` display rendered directly from Master CPU ports `0x2600..0x2707`; click the display to open the 48-patch Bank A-F browser.
+- Full-width 2x21 signal-flow parameter matrix with tri-color glass LEDs (green toggles, yellow modes, red continuous) driven from Master ports `0x2501..0x2506`; click any cell to jump straight to that parameter, or navigate with `<`, `^/v`, `>`, `FAST/VIEW`, and the quadrature `INCREMENT` wheel.
+- Hardware-authentic `VOLUME` and `LOWER` sliders, vintage Kawai tactile keycaps (`KEY MODE`, `LOWER`, `UPPER`, `BANK A-F`, `SEQUENCER`, `TONE/SEQ. MEMORY 1-8`, `MEMORY PROTECT`, `WRITE`, `TAPE`, `EXCHANGE`, `TUNE`), horizontal spring-centered Kawai `BENDER` pitch wheel, companion ribbed `MOD` wheel with `LFO START`/`DISABLE`, and a playable 61-key C2-C7 mouse and QWERTY keyboard with patch-naming character legend.
 - Live firmware switching from the top bar between **Tauntek Enhanced OS** (dual MIDI channels, full CC control across 40+ parameters, SysEx dump/load, step sequencer) and **Stock 1984 Kawai OS**.
-- Full 8 KB battery-backed NVRAM persistence in DAW plugin state, DAW parameter automation paced through Tauntek CCs, optional DAW BPM -> hardware `CLKI` sync for the onboard sequencer, `.syx` import/export, and a playable 61-key C2-C7 mouse and QWERTY keyboard.
+- Full 8 KB battery-backed NVRAM persistence in DAW plugin state, DAW parameter automation paced through Tauntek CCs, optional DAW BPM -> hardware `CLKI` sync for the onboard sequencer, and `.syx` import/export.
 
 ## Hardware verification
 

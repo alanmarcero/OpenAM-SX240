@@ -1,0 +1,108 @@
+# Builds OpenAM-SX240 (1984 Kawai SX-240 Hardware-Level Emulator) for Windows (VST3, Standalone),
+# macOS (VST3, AU, Standalone; Universal arm64+x86_64), and Linux (VST3, LV2, Standalone).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & build pure C++17 core & analog DSP tests
+        run: cmake -B build-tests -DCMAKE_BUILD_TYPE=Release -DSX240_BUILD_PLUGIN=OFF && cmake --build build-tests --parallel 4
+      - name: Run 8031 CPU and circuit-level analog DSP tests
+        run: |
+          ./build-tests/test_8051
+          ./build-tests/test_analog_circuits
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows-x64
+          - os: macos-15
+            name: macOS-Universal
+          - os: ubuntu-22.04
+            name: Linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zip libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev \
+            libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxrender-dev \
+            libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DSX240_BUILD_PLUGIN=ON -DSX240_SNAPSHOT=OFF
+
+      - name: Build VST3 / AU / LV2 / Standalone
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Run 8031 and analog circuit tests
+        shell: bash
+        run: |
+          run_bin() {
+            if [ -f "build/Release/$1.exe" ]; then "./build/Release/$1.exe"
+            elif [ -f "build/$1.exe" ]; then "./build/$1.exe"
+            else "./build/$1"
+            fi
+          }
+          run_bin test_8051
+          run_bin test_analog_circuits
+
+      - name: Package Windows artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/Standalone/OpenAM-SX240.exe" dist/
+          Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/VST3/OpenAM-SX240.vst3" dist/
+          Copy-Item README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "OpenAM-SX240-$v-${{ matrix.name }}.zip"
+
+      - name: Package macOS / Linux artifacts
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          v=$(tr -d ' \r\n' < VERSION)
+          mkdir -p dist
+          art="build/OpenAMSX240_artefacts/Release"
+          [ -d "$art" ] || art="build/OpenAMSX240_artefacts"
+          cp -R "$art/Standalone/"* dist/
+          cp -R "$art/VST3/"* dist/
+          if [ -d "$art/AU" ]; then cp -R "$art/AU/"* dist/; fi
+          if [ -d "$art/LV2" ]; then cp -R "$art/LV2/"* dist/; fi
+          cp README.md LICENSE dist/
+          (cd dist && zip -r -y "../OpenAM-SX240-$v-${{ matrix.name }}.zip" .)
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenAM-SX240-${{ matrix.name }}
+          path: OpenAM-SX240-*.zip
+          retention-days: 7
+
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: OpenAM-SX240 ${{ github.ref_name }}
+          files: OpenAM-SX240-*.zip

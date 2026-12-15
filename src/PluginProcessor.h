@@ -30,7 +30,9 @@ public:
         bool hostClockSync = false;
         FirmwareVariant firmware = FirmwareVariant::Tauntek;
         float pitchBendLever = 0.0f;
+        float modWheel = 0.0f;
         float masterVolume = 0.85f;
+        float lowerVolume = 1.0f;
         std::array<bool, 61> keysDown{};
         std::string statusText;
     };
@@ -67,10 +69,12 @@ public:
     void uiPressPanelButton(int row, int bit, int holdMs = 40);
     void uiQueueWheel(int steps);
     void uiSetPitchBendLever(float val);
+    void uiSetModWheel(float val);
     void uiSetKey(int key0to60, bool down);
     void uiSetMemoryProtectRelease(bool writeEnabled);
     void uiSetHostClockSync(bool enabled);
     void uiSetMasterVolume(float vol);
+    void uiSetLowerVolume(float vol);
     void uiSelectParamMatrixCell(int targetIdx0to41);
     void uiSelectProgram(int prog0to47);
     void uiSwitchFirmware(FirmwareVariant variant);
@@ -96,6 +100,7 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
     void enqueuePacedCc(uint8_t cc, uint8_t value, uint8_t channel = 0);
+    void applyModWheelLocked(float val);
     void pumpDeferredActions(int stepUs);
 
     mutable std::mutex boardMutex_;
@@ -131,6 +136,8 @@ private:
     // Host clock -> CLKI pulse state
     bool hostClockSync_ = false;
     double lastPpq_ = -1.0;
+    float modWheel_ = 0.0f;
+    bool modWheelEngagedLfo_ = false;
 
     // Key tracking (merge UI virtual keyboard + external MIDI display feedback)
     std::array<bool, 61> uiKeys_{};

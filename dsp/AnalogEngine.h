@@ -27,9 +27,11 @@ public:
     // Render one stereo audio sample from the current live hardware state
     void processSample(const VoiceBoardState& hw, float& outL, float& outR);
 
-    // Master output volume (front panel Master Volume pot, 0.0 .. 1.5)
+    // Master and Lower output volumes (front panel VOLUME & LOWER sliders)
     void setMasterVolume(float vol) { masterVolume_ = std::clamp(vol, 0.0f, 1.5f); }
     float masterVolume() const { return masterVolume_; }
+    void setLowerVolume(float vol) { lowerVolume_ = std::clamp(vol, 0.0f, 1.0f); }
+    float lowerVolume() const { return lowerVolume_; }
 
     // Diagnostic telemetry for UI voice indicators / oscilloscope
     uint8_t activeVoiceMask() const { return activeVoiceMask_; }
@@ -106,6 +108,7 @@ private:
 
     double sampleRate_ = 48000.0;
     float masterVolume_ = 0.85f;
+    float lowerVolume_ = 1.0f;
     uint8_t activeVoiceMask_ = 0;
 
     // Precomputed sample-rate-constant analog RC filter coefficients
