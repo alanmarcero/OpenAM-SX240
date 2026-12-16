@@ -240,6 +240,23 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         check(juce::roundToInt(proc2.apvts().getRawParameterValue("vcf_res")->load()) == 68,
               "Regression: initPatch preserves locked vcf_res parameter");
 
+        // lockMasterSection preservation across setStateInformation()
+        auto sLock = proc2.getExtendedSettings();
+        sLock.rt.lockMasterSection = true;
+        sLock.rt.masterVolumeDb = -5.5f;
+        sLock.rt.limiterMode = int(suite::SafetyLimiter::Mode::SoftClip);
+        sLock.rt.limiterCeilingDb = -1.2f;
+        proc2.applyExtendedSettings(sLock);
+        proc2.uiSetMasterVolume(0.38f);
+        proc2.setStateInformation(stateBlob.getData(), int(stateBlob.getSize()));
+        const auto afterLock = proc2.getExtendedSettings();
+        check(afterLock.rt.lockMasterSection
+                  && std::fabs(afterLock.rt.masterVolumeDb - (-5.5f)) < 0.05f
+                  && afterLock.rt.limiterMode == int(suite::SafetyLimiter::Mode::SoftClip)
+                  && std::fabs(afterLock.rt.limiterCeilingDb - (-1.2f)) < 0.05f
+                  && std::fabs(proc2.apvts().getRawParameterValue("master_vol")->load() - 0.38f) < 0.02f,
+              "Regression: lockMasterSection preserves master volume, limiter, ceiling, and APVTS master_vol across setStateInformation()");
+
         const auto tmpSess = juce::File::getSpecialLocation(juce::File::tempDirectory)
             .getChildFile("sx240_sess_" + juce::String::toHexString(juce::Random::getSystemRandom().nextInt64()) + ".bin");
         {
