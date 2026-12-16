@@ -652,13 +652,14 @@ void Sx240Board::loadSnapshot(const MachineSnapshot& s) {
     }
 }
 
-std::string Sx240Board::decodeVfdAscii() const {
-    std::string out(8, ' ');
+void Sx240Board::decodeVfdAsciiFixed(char* dst, size_t dstSize) const noexcept {
+    if (dst == nullptr || dstSize == 0) return;
+    const size_t n = std::min<size_t>(dstSize - 1, 8);
     // Column 7 is leftmost digit, Column 0 is rightmost digit!
-    for (int pos = 0; pos < 8; ++pos) {
-        int col = 7 - pos;
-        uint8_t hi = panel_.vfdHi[col];
-        uint8_t lo = panel_.vfdLo[col];
+    for (size_t pos = 0; pos < n; ++pos) {
+        const int col = 7 - static_cast<int>(pos);
+        const uint8_t hi = panel_.vfdHi[col];
+        const uint8_t lo = panel_.vfdLo[col];
         char matched = '?';
         for (const auto& e : kKnownChars) {
             if (e.hi == hi && e.lo == lo) {
@@ -666,9 +667,15 @@ std::string Sx240Board::decodeVfdAscii() const {
                 break;
             }
         }
-        out[pos] = matched;
+        dst[pos] = matched;
     }
-    return out;
+    dst[n] = '\0';
+}
+
+std::string Sx240Board::decodeVfdAscii() const {
+    char tmp[9]{};
+    decodeVfdAsciiFixed(tmp, sizeof(tmp));
+    return std::string(tmp);
 }
 
 int Sx240Board::activeParamMatrixIndex() const {

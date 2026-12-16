@@ -111,11 +111,7 @@ public:
         options.applicationName = juce::CharPointer_UTF8(JucePlugin_Name);
         options.filenameSuffix = ".settings";
         options.osxLibrarySubFolder = "Application Support";
-#if JUCE_LINUX || JUCE_BSD
-        options.folderName = "~/.config";
-#else
         options.folderName = "";
-#endif
         appProperties_.setStorageParameters(options);
     }
 
