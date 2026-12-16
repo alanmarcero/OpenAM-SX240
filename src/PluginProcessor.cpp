@@ -893,23 +893,37 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
             if (!root.isValid()) return;
             {
                 auto suppressDirty = lastSession_.suppressMarkingDirty();
+                const bool prevLock = extSettings_.rt.lockMasterSection;
+                const float prevDb = extSettings_.rt.masterVolumeDb;
+                const int prevLim = extSettings_.rt.limiterMode;
+                const float prevCeil = extSettings_.rt.limiterCeilingDb;
+                float prevMasterVolNorm = 0.0f;
+                bool hasPrevMasterVol = false;
+                if (prevLock) {
+                    if (auto* p = apvts_.getParameter("master_vol")) {
+                        prevMasterVolNorm = p->getValue();
+                        hasPrevMasterVol = true;
+                    }
+                }
                 restoringState_.store(true, std::memory_order_release);
                 if (auto paramsTree = root.getChildWithName(apvts_.state.getType()); paramsTree.isValid()) {
                     apvts_.replaceState(paramsTree.createCopy());
+                    if (prevLock && hasPrevMasterVol) {
+                        if (auto* p = apvts_.getParameter("master_vol"))
+                            p->setValueNotifyingHost(prevMasterVolNorm);
+                    }
                 }
                 restoringState_.store(false, std::memory_order_release);
 
                 midiCc_.restoreState(root);
                 if (auto extTree = root.getChildWithName("OpenAMExtendedSettings"); extTree.isValid()) {
                     if (auto extXml = extTree.createXml()) {
-                        const auto prevLock = extSettings_.rt.lockMasterSection;
-                        const auto prevDb = extSettings_.rt.masterVolumeDb;
-                        const auto prevLim = extSettings_.rt.limiterMode;
                         extSettings_.fromXml(extXml.get());
                         if (prevLock) {
                             extSettings_.rt.lockMasterSection = true;
                             extSettings_.rt.masterVolumeDb = prevDb;
                             extSettings_.rt.limiterMode = prevLim;
+                            extSettings_.rt.limiterCeilingDb = prevCeil;
                         }
                         rtSettingsBuf_.publish(extSettings_.rt);
                         updateLatencyOnMessageThread();
@@ -1034,11 +1048,25 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
 
     {
         auto suppressDirty = lastSession_.suppressMarkingDirty();
+        const bool prevLock = extSettings_.rt.lockMasterSection;
+        float prevMasterVolNorm = 0.0f;
+        bool hasPrevMasterVol = false;
+        if (prevLock) {
+            if (auto* p = apvts_.getParameter("master_vol")) {
+                prevMasterVolNorm = p->getValue();
+                hasPrevMasterVol = true;
+            }
+        }
         restoringState_.store(true, std::memory_order_release);
         if (apvtsXmlStr.isNotEmpty()) {
             if (auto xml = juce::XmlDocument::parse(apvtsXmlStr)) {
-                if (xml->hasTagName(apvts_.state.getType()))
+                if (xml->hasTagName(apvts_.state.getType())) {
                     apvts_.replaceState(juce::ValueTree::fromXml(*xml));
+                    if (prevLock && hasPrevMasterVol) {
+                        if (auto* p = apvts_.getParameter("master_vol"))
+                            p->setValueNotifyingHost(prevMasterVolNorm);
+                    }
+                }
             }
         }
         restoringState_.store(false, std::memory_order_release);
@@ -1056,7 +1084,12 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
         board_.setNvram(nv.data(), nv.size());
         board_.setMemoryProtectRelease(memRel);
         analog_.reset();
-        analog_.setMasterVolume(vol);
+        if (prevLock) {
+            if (auto* mv = apvts_.getRawParameterValue("master_vol"))
+                analog_.setMasterVolume(mv->load());
+        } else {
+            analog_.setMasterVolume(vol);
+        }
         if (auto* lv = apvts_.getRawParameterValue("lower_vol"))
             analog_.setLowerVolume(lv->load());
         hostClockSync_ = clkSync;

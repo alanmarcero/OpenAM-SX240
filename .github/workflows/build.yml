@@ -1,5 +1,5 @@
-# Builds OpenAM-SX240 (1984 Kawai SX-240 Hardware-Level Emulator) for Windows (VST3, Standalone),
-# macOS (VST3, AU, Standalone; Universal arm64+x86_64), and Linux (VST3, LV2, Standalone).
+# Builds OpenAM-SX240 (1984 Kawai SX-240 Hardware-Level Emulator) for Windows (VST3, CLAP, Standalone),
+# macOS (VST3, AU, CLAP, Standalone; Universal arm64+x86_64), and Linux (VST3, LV2, CLAP, Standalone).
 name: build
 
 on:
@@ -51,7 +51,7 @@ jobs:
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DSX240_BUILD_PLUGIN=ON -DSX240_SNAPSHOT=OFF
 
-      - name: Build VST3 / AU / LV2 / Standalone
+      - name: Build VST3 / AU / LV2 / CLAP / Standalone
         run: cmake --build build --config Release --parallel 4
 
       - name: Run 8031 and analog circuit tests
@@ -74,7 +74,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/Standalone/OpenAM-SX240.exe" dist/
           Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/VST3/OpenAM-SX240.vst3" dist/
-          if (Test-Path "build/OpenAMSX240_artefacts/Release/CLAP") { Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/CLAP/*" dist/ }
+          if (Test-Path "build/OpenAMSX240_artefacts/Release/CLAP/OpenAM-SX240.clap") { Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/CLAP/OpenAM-SX240.clap" dist/ }
           Copy-Item README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath "OpenAM-SX240-$v-${{ matrix.name }}.zip"
 
@@ -90,7 +90,7 @@ jobs:
           cp -R "$art/VST3/"* dist/
           if [ -d "$art/AU" ]; then cp -R "$art/AU/"* dist/; fi
           if [ -d "$art/LV2" ]; then cp -R "$art/LV2/"* dist/; fi
-          if [ -d "$art/CLAP" ]; then cp -R "$art/CLAP/"* dist/; fi
+          if [ -e "$art/CLAP/OpenAM-SX240.clap" ]; then cp -R "$art/CLAP/OpenAM-SX240.clap" dist/; fi
           cp README.md LICENSE dist/
           (cd dist && zip -r -y "../OpenAM-SX240-$v-${{ matrix.name }}.zip" .)
 

@@ -47,6 +47,8 @@ public:
         const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenAM_DragExports");
         dir.createDirectory();
         const auto file = dir.getChildFile(clean + ".wav");
+        if (file.existsAsFile())
+            file.deleteFile();
         std::unique_ptr<juce::OutputStream> stream(file.createOutputStream());
         if (stream == nullptr)
             return {};
@@ -113,6 +115,8 @@ public:
         track.sort();
         track.updateMatchedPairs();
         mf.addTrack(track);
+        if (file.existsAsFile())
+            file.deleteFile();
         juce::FileOutputStream out(file);
         if (!out.openedOk())
             return {};
