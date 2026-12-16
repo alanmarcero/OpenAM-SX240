@@ -127,7 +127,7 @@ float modWheelNorm(juce::Rectangle<float> rect, float y) {
 } // namespace
 
 Sx240Panel::Sx240Panel(OpenAmSx240Processor& proc) : proc_(proc) {
-    setWantsKeyboardFocus(true);
+    setWantsKeyboardFocus(false);
     buildGeometry();
     buildSurfaceCache();
     refreshSnapshot();
@@ -136,6 +136,22 @@ Sx240Panel::Sx240Panel(OpenAmSx240Processor& proc) : proc_(proc) {
 
 Sx240Panel::~Sx240Panel() {
     stopTimer();
+    endGesture();
+}
+
+void Sx240Panel::beginGestureFor(const char* paramId) {
+    endGesture();
+    if (auto* p = proc_.apvts().getParameter(paramId)) {
+        activeGestureParam_ = p;
+        p->beginChangeGesture();
+    }
+}
+
+void Sx240Panel::endGesture() {
+    if (activeGestureParam_ != nullptr) {
+        activeGestureParam_->endChangeGesture();
+        activeGestureParam_ = nullptr;
+    }
 }
 
 void Sx240Panel::refreshSnapshot() {
@@ -221,13 +237,15 @@ void Sx240Panel::buildGeometry() {
 
     topBarRect_ = { kInnerL, 0.0f, kInnerR - kInnerL, 40.0f };
 
-    // Top VSTi studio bar pills
-    utilButtons_.push_back({ "fw",      "TAUNTEK OS", { 270.0f, 9.0f, 96.0f, 22.0f } });
-    utilButtons_.push_back({ "rom",     "LOAD ROM",   { 374.0f, 9.0f, 78.0f, 22.0f } });
-    utilButtons_.push_back({ "loadsyx", "LOAD .SYX",  { 460.0f, 9.0f, 78.0f, 22.0f } });
-    utilButtons_.push_back({ "savesyx", "SAVE .SYX",  { 546.0f, 9.0f, 78.0f, 22.0f } });
-    utilButtons_.push_back({ "clksync", "CLKI SYNC",  { 632.0f, 9.0f, 80.0f, 22.0f } });
-    utilButtons_.push_back({ "reboot",  "REBOOT",     { 720.0f, 9.0f, 66.0f, 22.0f } });
+    // Top VSTi studio bar pills (cleanly spaced x=228..809, leaving x=816..944 for status text)
+    utilButtons_.push_back({ "fw",      "TAUNTEK OS", { 228.0f, 9.0f, 84.0f, 22.0f } });
+    utilButtons_.push_back({ "rom",     "LOAD ROM",   { 317.0f, 9.0f, 70.0f, 22.0f } });
+    utilButtons_.push_back({ "loadsyx", "LOAD .SYX",  { 392.0f, 9.0f, 70.0f, 22.0f } });
+    utilButtons_.push_back({ "savesyx", "SAVE .SYX",  { 467.0f, 9.0f, 70.0f, 22.0f } });
+    utilButtons_.push_back({ "clksync", "CLKI SYNC",  { 542.0f, 9.0f, 72.0f, 22.0f } });
+    utilButtons_.push_back({ "reboot",  "REBOOT",     { 619.0f, 9.0f, 58.0f, 22.0f } });
+    utilButtons_.push_back({ "editor",  "PARAMS",     { 682.0f, 9.0f, 64.0f, 22.0f } });
+    utilButtons_.push_back({ "swap",    "U<->L",      { 751.0f, 9.0f, 52.0f, 22.0f } });
 
     voiceLedsRect_ = { 948.0f, 5.0f, 214.0f, 30.0f };
     scopeRect_     = { 1176.0f, 5.0f, 218.0f, 30.0f };
@@ -375,7 +393,7 @@ void Sx240Panel::resized() {}
 
 juce::Point<float> Sx240Panel::toLogical(juce::Point<float> p) const {
     return { p.x * float(kLogicalW) / float(std::max(1, getWidth())),
-             p.y * float(kLogicalH) / float(std::max(1, getHeight())) };
+             p.y * float(currentLogicalH()) / float(std::max(1, getHeight())) };
 }
 
 void Sx240Panel::paintLed(juce::Graphics& g, juce::Point<float> c, float r, bool on, juce::Colour onColor) {
@@ -599,10 +617,10 @@ void Sx240Panel::paintTopBar(juce::Graphics& g) {
         g.drawText(lbl, ub.rect.toNearestInt(), juce::Justification::centred, false);
     }
 
-    // Subtle status text
+    // Subtle status text (cleanly separated from pills and voice LEDs)
     g.setColour(juce::Colour(0xFF8B97A4));
-    g.setFont(juce::FontOptions(9.5f, juce::Font::plain));
-    g.drawText(snap_.statusText, 796, 8, 146, 24, juce::Justification::centredLeft, true);
+    g.setFont(juce::FontOptions(9.2f, juce::Font::plain));
+    g.drawFittedText(snap_.statusText, 812, 8, 130, 24, juce::Justification::centredLeft, 1);
 
     // 8 numbered glass-domed Voice LEDs (1..8)
     for (int v = 0; v < 8; ++v) {
@@ -1497,20 +1515,27 @@ void Sx240Panel::paintBottomKeyboardDeck(juce::Graphics& g) {
 
 void Sx240Panel::paint(juce::Graphics& g) {
     const float sx = float(getWidth()) / float(kLogicalW);
-    const float sy = float(getHeight()) / float(kLogicalH);
+    const float sy = float(getHeight()) / float(currentLogicalH());
     g.saveState();
     g.addTransform(juce::AffineTransform::scale(sx, sy));
 
-    g.drawImageAt(surfaceCache_, 0, 0);
+    if (keyboardVisible_) {
+        g.drawImageAt(surfaceCache_, 0, 0);
+    } else {
+        g.drawImage(surfaceCache_, 0, 0, kLogicalW, kNoKbH, 0, 0, kLogicalW, kNoKbH);
+    }
 
     paintTopBar(g);
     paintRearLegend(g);
     paintMainDeck(g);
     paintParameterMatrix(g);
-    paintBottomKeyboardDeck(g);
+    if (keyboardVisible_) {
+        paintBottomKeyboardDeck(g);
+    }
 
     // Render all tactile 3D Kawai pushbuttons on top of panel & cheek decks
     for (int i = 0; i < int(hwButtons_.size()); ++i) {
+        if (!keyboardVisible_ && hwButtons_[i].rect.getY() >= float(kNoKbH)) continue;
         paintHwButton(g, hwButtons_[i], activeHwBtn_ == i, hoverHwBtn_ == i);
     }
 
@@ -1519,6 +1544,7 @@ void Sx240Panel::paint(juce::Graphics& g) {
 
 int Sx240Panel::hitTestHwButton(juce::Point<float> p) const {
     for (int i = 0; i < int(hwButtons_.size()); ++i) {
+        if (!keyboardVisible_ && hwButtons_[i].rect.getY() >= float(kNoKbH)) continue;
         if (hwButtons_[i].rect.expanded(2.0f).contains(p)) return i;
     }
     return -1;
@@ -1539,6 +1565,7 @@ int Sx240Panel::hitTestParamCell(juce::Point<float> p) const {
 }
 
 int Sx240Panel::hitTestKey(juce::Point<float> p) const {
+    if (!keyboardVisible_) return -1;
     const auto kb = keyboardRect_;
     if (!kb.contains(p)) return -1;
     const float whiteW = kb.getWidth() / 36.0f;
@@ -1566,8 +1593,9 @@ int Sx240Panel::hitTestKey(juce::Point<float> p) const {
 }
 
 void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
-    grabKeyboardFocus();
+    if (qwertyEnabled_) grabKeyboardFocus();
     const auto p = toLogical(e.position);
+    const bool contextClick = e.mods.isPopupMenu() || e.mods.isAltDown();
 
     if (const int u = hitTestUtilButton(p); u >= 0) {
         handleUtilAction(utilButtons_[u].id);
@@ -1575,14 +1603,28 @@ void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
     }
 
     if (volSliderRect_.expanded(6.0f).contains(p)) {
+        if (contextClick) {
+            proc_.midiCc().showMenu("master_vol", *this);
+            return;
+        }
         draggingVol_ = true;
-        proc_.uiSetMasterVolume(verticalSliderNorm(volSliderRect_, p.y) * 1.25f);
+        beginGestureFor("master_vol");
+        sliderDragNorm_ = verticalSliderNorm(volSliderRect_, p.y);
+        sliderDragLastY_ = p.y;
+        proc_.uiSetMasterVolume(sliderDragNorm_ * 1.25f);
         return;
     }
 
     if (lowerSliderRect_.expanded(6.0f).contains(p)) {
+        if (contextClick) {
+            proc_.midiCc().showMenu("lower_vol", *this);
+            return;
+        }
         draggingLowerVol_ = true;
-        proc_.uiSetLowerVolume(verticalSliderNorm(lowerSliderRect_, p.y));
+        beginGestureFor("lower_vol");
+        sliderDragNorm_ = verticalSliderNorm(lowerSliderRect_, p.y);
+        sliderDragLastY_ = p.y;
+        proc_.uiSetLowerVolume(sliderDragNorm_);
         return;
     }
 
@@ -1603,15 +1645,17 @@ void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
-    if (benderRect_.expanded(4.0f).contains(p)) {
+    if (keyboardVisible_ && benderRect_.expanded(4.0f).contains(p)) {
         draggingBender_ = true;
         proc_.uiSetPitchBendLever(benderLeverNorm(benderRect_, p.x));
         return;
     }
 
-    if (modWheelRect_.expanded(4.0f).contains(p)) {
+    if (keyboardVisible_ && modWheelRect_.expanded(4.0f).contains(p)) {
         draggingMod_ = true;
-        proc_.uiSetModWheel(modWheelNorm(modWheelRect_, p.y));
+        sliderDragNorm_ = modWheelNorm(modWheelRect_, p.y);
+        sliderDragLastY_ = p.y;
+        proc_.uiSetModWheel(sliderDragNorm_);
         return;
     }
 
@@ -1637,12 +1681,26 @@ void Sx240Panel::mouseDrag(const juce::MouseEvent& e) {
     const auto p = toLogical(e.position);
 
     if (draggingVol_) {
-        proc_.uiSetMasterVolume(verticalSliderNorm(volSliderRect_, p.y) * 1.25f);
+        if (e.mods.isShiftDown()) {
+            const float dy = sliderDragLastY_ - p.y;
+            sliderDragNorm_ = std::clamp(sliderDragNorm_ + (dy / std::max(1.0f, volSliderRect_.getHeight())) * 0.25f, 0.0f, 1.0f);
+        } else {
+            sliderDragNorm_ = verticalSliderNorm(volSliderRect_, p.y);
+        }
+        sliderDragLastY_ = p.y;
+        proc_.uiSetMasterVolume(sliderDragNorm_ * 1.25f);
         return;
     }
 
     if (draggingLowerVol_) {
-        proc_.uiSetLowerVolume(verticalSliderNorm(lowerSliderRect_, p.y));
+        if (e.mods.isShiftDown()) {
+            const float dy = sliderDragLastY_ - p.y;
+            sliderDragNorm_ = std::clamp(sliderDragNorm_ + (dy / std::max(1.0f, lowerSliderRect_.getHeight())) * 0.25f, 0.0f, 1.0f);
+        } else {
+            sliderDragNorm_ = verticalSliderNorm(lowerSliderRect_, p.y);
+        }
+        sliderDragLastY_ = p.y;
+        proc_.uiSetLowerVolume(sliderDragNorm_);
         return;
     }
 
@@ -1650,13 +1708,13 @@ void Sx240Panel::mouseDrag(const juce::MouseEvent& e) {
         const float dy = lastDragY_ - p.y;
         lastDragY_ = p.y;
         wheelDragAccum_ += dy;
-        constexpr float kPxPerDetent = 5.5f;
-        const int steps = int(wheelDragAccum_ / kPxPerDetent);
+        // Phase 1 fix: Shift = FINE drag (3x slower detent precision), never 5x coarse!
+        const float pxPerDetent = e.mods.isShiftDown() ? 16.5f : 5.5f;
+        const int steps = int(wheelDragAccum_ / pxPerDetent);
         if (steps != 0) {
-            wheelDragAccum_ -= float(steps) * kPxPerDetent;
+            wheelDragAccum_ -= float(steps) * pxPerDetent;
             wheelAngle_ += float(steps) * 0.24f;
-            const bool fast = e.mods.isShiftDown();
-            proc_.uiQueueWheel(fast ? steps * 5 : steps);
+            proc_.uiQueueWheel(steps);
             repaint();
         }
         return;
@@ -1668,7 +1726,14 @@ void Sx240Panel::mouseDrag(const juce::MouseEvent& e) {
     }
 
     if (draggingMod_) {
-        proc_.uiSetModWheel(modWheelNorm(modWheelRect_, p.y));
+        if (e.mods.isShiftDown()) {
+            const float dy = sliderDragLastY_ - p.y;
+            sliderDragNorm_ = std::clamp(sliderDragNorm_ + (dy / std::max(1.0f, modWheelRect_.getHeight())) * 0.25f, 0.0f, 1.0f);
+        } else {
+            sliderDragNorm_ = modWheelNorm(modWheelRect_, p.y);
+        }
+        sliderDragLastY_ = p.y;
+        proc_.uiSetModWheel(sliderDragNorm_);
         return;
     }
 
@@ -1687,6 +1752,7 @@ void Sx240Panel::mouseUp(const juce::MouseEvent&) {
     draggingLowerVol_ = false;
     draggingWheel_ = false;
     draggingMod_ = false;
+    endGesture();
     if (draggingBender_) {
         draggingBender_ = false;
         proc_.uiSetPitchBendLever(0.0f);
@@ -1704,16 +1770,20 @@ void Sx240Panel::mouseUp(const juce::MouseEvent&) {
 
 void Sx240Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     const auto p = toLogical(e.position);
-    if (modWheelRect_.expanded(4.0f).contains(p)) {
+    if (keyboardVisible_ && modWheelRect_.expanded(4.0f).contains(p)) {
         proc_.uiSetModWheel(0.0f);
         return;
     }
     if (volSliderRect_.expanded(6.0f).contains(p)) {
+        beginGestureFor("master_vol");
         proc_.uiSetMasterVolume(0.85f);
+        endGesture();
         return;
     }
     if (lowerSliderRect_.expanded(6.0f).contains(p)) {
+        beginGestureFor("lower_vol");
         proc_.uiSetLowerVolume(1.0f);
+        endGesture();
     }
 }
 
@@ -1728,33 +1798,63 @@ void Sx240Panel::mouseMove(const juce::MouseEvent& e) {
         hoverParamCell_ = np;
         repaint();
     }
+    if (!onHoverInfo) return;
+    if (volSliderRect_.expanded(6.0f).contains(p)) {
+        onHoverInfo("Master Volume", juce::String(juce::roundToInt(snap_.masterVolume * 100.0f)) + "%",
+                    proc_.midiCc().assignment("master_vol"), proc_.midiCc().isLocked("master_vol"),
+                    proc_.midiCc().isLearning("master_vol"), "Drag to adjust, Shift=fine, double-click=reset, right-click=Lock/CC");
+        return;
+    }
+    if (lowerSliderRect_.expanded(6.0f).contains(p)) {
+        onHoverInfo("Lower Volume", juce::String(juce::roundToInt(snap_.lowerVolume * 100.0f)) + "%",
+                    proc_.midiCc().assignment("lower_vol"), proc_.midiCc().isLocked("lower_vol"),
+                    proc_.midiCc().isLearning("lower_vol"), "Lower layer output balance");
+        return;
+    }
+    if (wheelRect_.expanded(10.0f).contains(p)) {
+        onHoverInfo("Increment Wheel", snap_.vfdAscii, -1, false, false, "Drag or scroll to adjust selected parameter (Shift=fine)");
+        return;
+    }
+    if (np >= 0) {
+        const auto& info = kParamCells[np];
+        const juce::String nm = (info.line2[0] != '\0') ? (juce::String(info.line1) + " " + info.line2) : juce::String(info.line1);
+        onHoverInfo("SX-240 Parameter", nm, -1, false, false, "Click to select parameter on hardware front panel");
+        return;
+    }
+    onHoverInfo({}, {}, -1, false, false, {});
 }
 
 void Sx240Panel::mouseExit(const juce::MouseEvent&) {
     hoverHwBtn_ = hoverUtilBtn_ = hoverParamCell_ = -1;
+    if (onHoverInfo) onHoverInfo({}, {}, -1, false, false, {});
     repaint();
 }
 
 void Sx240Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+    if (!scrollWheelEnabled_ || std::fabs(wheel.deltaY) < 1e-4f) return;
     const auto p = toLogical(e.position);
+    const float fineScale = e.mods.isShiftDown() ? 0.25f : 1.0f;
     if (volSliderRect_.expanded(8.0f).contains(p)) {
-        proc_.uiSetMasterVolume(std::clamp(snap_.masterVolume + wheel.deltaY * 0.1f, 0.0f, 1.25f));
+        beginGestureFor("master_vol");
+        proc_.uiSetMasterVolume(std::clamp(snap_.masterVolume + wheel.deltaY * 0.1f * fineScale, 0.0f, 1.25f));
+        endGesture();
         return;
     }
     if (lowerSliderRect_.expanded(8.0f).contains(p)) {
-        proc_.uiSetLowerVolume(std::clamp(snap_.lowerVolume + wheel.deltaY * 0.1f, 0.0f, 1.0f));
+        beginGestureFor("lower_vol");
+        proc_.uiSetLowerVolume(std::clamp(snap_.lowerVolume + wheel.deltaY * 0.1f * fineScale, 0.0f, 1.0f));
+        endGesture();
         return;
     }
-    if (modWheelRect_.expanded(6.0f).contains(p)) {
-        proc_.uiSetModWheel(std::clamp(snap_.modWheel + wheel.deltaY * 0.12f, 0.0f, 1.0f));
+    if (keyboardVisible_ && modWheelRect_.expanded(6.0f).contains(p)) {
+        proc_.uiSetModWheel(std::clamp(snap_.modWheel + wheel.deltaY * 0.12f * fineScale, 0.0f, 1.0f));
         return;
     }
     if (wheelRect_.expanded(24.0f).contains(p) || vfdRect_.contains(p) || matrixAreaRect_.contains(p)) {
         const int dir = (wheel.deltaY > 0.0f) ? 1 : ((wheel.deltaY < 0.0f) ? -1 : 0);
         if (dir != 0) {
-            const int mult = e.mods.isShiftDown() ? 5 : 1;
             wheelAngle_ += float(dir) * 0.28f;
-            proc_.uiQueueWheel(dir * mult);
+            proc_.uiQueueWheel(dir);
             repaint();
         }
     }
@@ -1765,6 +1865,7 @@ bool Sx240Panel::keyPressed(const juce::KeyPress&) {
 }
 
 bool Sx240Panel::keyStateChanged(bool /*isKeyDown*/) {
+    if (!qwertyEnabled_) return false;
     struct KeyMap { int vk; int keyIdx; };
     static constexpr KeyMap kMap[] = {
         {'Z', 12}, {'S', 13}, {'X', 14}, {'D', 15}, {'C', 16}, {'V', 17},
@@ -1797,7 +1898,9 @@ void Sx240Panel::handleUtilAction(const juce::String& id) {
     if (id == "loadsyx") { openSysexLoadChooser(); return; }
     if (id == "savesyx") { openSysexSaveChooser(); return; }
     if (id == "clksync") { proc_.uiSetHostClockSync(!snap_.hostClockSync); return; }
-    if (id == "reboot")  { proc_.uiReboot(false); }
+    if (id == "reboot")  { proc_.uiReboot(false); return; }
+    if (id == "editor")  { if (onToggleParamOverlay) onToggleParamOverlay(); return; }
+    if (id == "swap")    { proc_.swapUpperLower(); }
 }
 
 void Sx240Panel::showPatchPopupMenu() {

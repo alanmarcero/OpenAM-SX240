@@ -87,18 +87,183 @@ OpenAmSx240Processor::UiSnapshot makeHardwarePreviewSnapshot(const char* display
     for (int k : kChordKeys) {
         snap.keysDown[k] = true;
     }
+    snap.peakL = 0.62f;
+    snap.peakR = 0.58f;
     return snap;
+}
+
+int runUiSuiteVerification(OpenAmSx240Processor& proc) {
+    int fails = 0;
+    auto check = [&](bool cond, const char* msg) {
+        if (!cond) {
+            std::printf("SX240 VERIFY FAIL: %s\n", msg);
+            ++fails;
+        }
+    };
+
+    // 1. Phase 0: Mono buffer safety (never crash on 1-channel buffer!)
+    {
+        juce::AudioBuffer<float> monoBuf(1, 128);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 60, uint8_t(100)), 0);
+        proc.processBlock(monoBuf, midi);
+        check(std::isfinite(monoBuf.getSample(0, 0)), "Phase 0: Mono AudioBuffer processed safely without OOB");
+    }
+
+    // 2. Phase 0: CC 120 / CC 123 intercepted IMMEDIATELY (not queued in ccRing_) and clears midiKeys_
+    {
+        juce::AudioBuffer<float> buf(2, 128);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::noteOn(1, 48, uint8_t(100)), 0);
+        proc.processBlock(buf, midi);
+        check(proc.getUiSnapshot().keysDown[12], "Note On lights key 12 in snapshot");
+
+        const size_t qBefore = proc.pendingCcQueueSizeForTesting();
+        midi.clear();
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 0);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 16);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 32);
+        proc.processBlock(buf, midi);
+        check(!proc.getUiSnapshot().keysDown[12], "Phase 0: CC 120/123 clears midiKeys_ immediately");
+        check(proc.pendingCcQueueSizeForTesting() == qBefore,
+              "Phase 0: CC 120/121/123 are never delayed through paced ccQueue_");
+    }
+
+    // 3. Phase 0: MidiOutFramer split SysEx + clock + CC
+    {
+        suite::MidiOutFramer<> framer;
+        juce::MidiBuffer outMidi;
+        const uint8_t stream[] = { 0xF0, 0x40, 0x00, 0xF8, 0x06, 0x01, 0xF7, 0xB0, 0x4A, 0x3F };
+        for (uint8_t b : stream) framer.pushByteToMidiBuffer(b, 0, outMidi);
+        int syxCount = 0, rtCount = 0, ccCount = 0;
+        for (const auto meta : outMidi) {
+            const auto msg = meta.getMessage();
+            if (msg.isSysEx() && msg.getRawDataSize() == 6) ++syxCount;
+            else if (msg.isMidiClock()) ++rtCount;
+            else if (msg.isController() && msg.getControllerNumber() == 74 && msg.getControllerValue() == 63) ++ccCount;
+        }
+        check(syxCount == 1 && rtCount == 1 && ccCount == 1,
+              "Phase 0: MidiOutFramer frames split Kawai SysEx + clock + CC cleanly");
+    }
+
+    // 4. Phase 0-1: Clean v3 XML state + Undo/Redo + A/B + MIDI CC + Lock + ExtendedSettings round-trip
+    proc.uiSetMasterVolume(0.72f);
+    proc.uiSetLowerVolume(0.45f);
+    if (auto* p = proc.apvts().getParameter("vcf_cutoff")) p->setValueNotifyingHost(p->convertTo0to1(82.0f));
+    proc.pushUndoSnapshot("Cut 82");
+    if (auto* p = proc.apvts().getParameter("vcf_cutoff")) p->setValueNotifyingHost(p->convertTo0to1(31.0f));
+    proc.pushUndoSnapshot("Cut 31");
+    check(proc.canUndo(), "Undo records SX-240 state snapshots");
+    proc.performUndo();
+    check(juce::roundToInt(proc.apvts().getRawParameterValue("vcf_cutoff")->load()) == 82,
+          "Undo restores VCF Cutoff to 82");
+    proc.performRedo();
+    check(juce::roundToInt(proc.apvts().getRawParameterValue("vcf_cutoff")->load()) == 31,
+          "Redo restores VCF Cutoff to 31");
+
+    proc.selectAbSlot(1);
+    if (auto* p = proc.apvts().getParameter("vcf_res")) p->setValueNotifyingHost(p->convertTo0to1(77.0f));
+    proc.selectAbSlot(0);
+    check(juce::roundToInt(proc.apvts().getRawParameterValue("vcf_res")->load()) == 10,
+          "A/B Compare restores Slot A VCF Resonance");
+
+    proc.midiCc().assignCc("vcf_cutoff", 74);
+    proc.midiCc().setLocked("vcf_res", true);
+    auto ext = proc.getExtendedSettings();
+    ext.rt.ignoreProgramChange = true;
+    ext.rt.midiChannelFilter = 2;
+    ext.rt.vintageDrift = 0.50f;
+    ext.theme = suite::UiTheme::HighContrast;
+    proc.applyExtendedSettings(ext);
+    proc.setCurrentProgram(19);
+    proc.swapUpperLower();
+
+    juce::MemoryBlock stateBlob;
+    proc.getStateInformation(stateBlob);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(stateBlob.getData(), int(stateBlob.getSize()));
+    check(xml != nullptr && xml->hasTagName("OpenSX240State"), "State serializes clean v3 <OpenSX240State> XML");
+
+    OpenAmSx240Processor proc2;
+    proc2.prepareToPlay(48000.0, 256);
+    proc2.setStateInformation(stateBlob.getData(), int(stateBlob.getSize()));
+    check(proc2.getCurrentProgram() == 19, "v3 state restores program 19");
+    check(juce::roundToInt(proc2.apvts().getRawParameterValue("vcf_cutoff")->load()) == 31,
+          "v3 state restores APVTS VCF Cutoff");
+    check(proc2.midiCc().assignment("vcf_cutoff") == 74 && proc2.midiCc().isLocked("vcf_res"),
+          "v3 state restores MIDI CC mapping and parameter lock");
+    check(proc2.getExtendedSettings().rt.ignoreProgramChange
+          && proc2.getExtendedSettings().rt.midiChannelFilter == 2
+          && proc2.getExtendedSettings().theme == suite::UiTheme::HighContrast,
+          "v3 state restores ExtendedSettings");
+    proc2.selectAbSlot(1);
+    check(juce::roundToInt(proc2.apvts().getRawParameterValue("vcf_res")->load()) == 77,
+          "v3 state restores A/B Compare Slot B");
+
+    // 5. Phase 1: PatchBankManager, .syx export, .zip pack export
+    {
+        const auto tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("sx240_verify_tmp");
+        tmpDir.createDirectory();
+        const auto syxFile = tmpDir.getChildFile("sx240.syx");
+        const auto zipFile = tmpDir.getChildFile("sx240.zip");
+        check(proc.savePatchesSysexFile(syxFile) && syxFile.getSize() > 1000,
+              "Phase 1: savePatchesSysexFile exports full 48-patch Kawai SysEx bank");
+        check(proc.exportPatchPackZip(zipFile) && zipFile.existsAsFile() && zipFile.getSize() > 64,
+              "Phase 1: exportPatchPackZip writes valid .zip archive");
+        proc.rebuildPatchManagerBanks();
+        check(proc.patchManager().banks().size() >= 2 && proc.patchManager().banks()[0].patches.size() == 48,
+              "Phase 1: PatchBankManager exposes 48 NVRAM patches + User banks");
+        tmpDir.deleteRecursively();
+    }
+
+    // 6. Phase 1 & 3: QWERTY default OFF, collapsible keyboard, overlays open/paint/close cleanly
+    {
+        std::unique_ptr<OpenAmSx240Editor> ed(static_cast<OpenAmSx240Editor*>(proc2.createEditor()));
+        check(ed != nullptr, "Editor creates cleanly");
+        if (ed) {
+            check(!ed->getWantsKeyboardFocus() && !ed->panel().getWantsKeyboardFocus(),
+                  "Phase 1: QWERTY keyboard capture defaults OFF in plugin editor");
+            ed->setKeyboardVisible(false);
+            check(!ed->panel().isKeyboardVisible()
+                  && ed->panel().currentLogicalH() == sx240ui::Sx240Panel::kNoKbH,
+                  "Phase 1: Collapsible on-screen keyboard hides cleanly");
+            ed->setKeyboardVisible(true);
+            ed->setBrowserOverlayVisible(true);
+            { juce::Image img(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true); juce::Graphics g(img); ed->paintEntireComponent(g, false); }
+            ed->setBrowserOverlayVisible(false);
+            ed->setSettingsOverlayVisible(true);
+            { juce::Image img(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true); juce::Graphics g(img); ed->paintEntireComponent(g, false); }
+            ed->setSettingsOverlayVisible(false);
+            ed->setParamOverlayVisible(true);
+            { juce::Image img(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true); juce::Graphics g(img); ed->paintEntireComponent(g, false); }
+            ed->setParamOverlayVisible(false);
+        }
+    }
+
+    std::printf("SX240 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
+    return fails;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
-    const juce::String outPath = (argc > 1) ? juce::String(argv[1]) : "docs/screenshots/preview.png";
+    bool verifyUi = false;
+    juce::String outPath = "docs/screenshots/preview.png";
+    for (int i = 1; i < argc; ++i) {
+        if (juce::String(argv[i]) == "--verify-ui" || juce::String(argv[i]) == "--test-ui") {
+            verifyUi = true;
+            continue;
+        }
+        outPath = juce::String(argv[i]);
+    }
 
     OpenAmSx240Processor proc;
     proc.setPlayConfigDetails(0, 2, 48000.0, 512);
     proc.prepareToPlay(48000.0, 512);
+
+    if (verifyUi) {
+        return runUiSuiteVerification(proc) == 0 ? 0 : 1;
+    }
 
     const bool hasLiveRoms = proc.getUiSnapshot().romsLoaded;
     juce::AudioBuffer<float> buf(2, 512);
@@ -128,7 +293,9 @@ int main(int argc, char** argv) {
     const auto renderPng = [&](const juce::String& path,
                                const std::optional<OpenAmSx240Processor::UiSnapshot>& overrideSnap) -> bool {
         std::unique_ptr<OpenAmSx240Editor> ed(static_cast<OpenAmSx240Editor*>(proc.createEditor()));
-        ed->setSize(sx240ui::Sx240Panel::kLogicalW, sx240ui::Sx240Panel::kLogicalH);
+        ed->setKeyboardVisible(true);
+        const int chromeH = OpenAmSx240Editor::kToolbarH + OpenAmSx240Editor::kHoverH;
+        ed->setSize(sx240ui::Sx240Panel::kLogicalW, sx240ui::Sx240Panel::kLogicalH + chromeH);
         ed->panel().setSnapshotOverride(overrideSnap);
 
         const auto snap = overrideSnap.has_value() ? *overrideSnap : proc.getUiSnapshot();

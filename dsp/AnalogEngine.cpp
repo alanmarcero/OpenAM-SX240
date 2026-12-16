@@ -257,6 +257,11 @@ inline double AnalogEngine::nextAnalogNoise() {
 }
 
 void AnalogEngine::processSample(const VoiceBoardState& hw, float& outL, float& outR) {
+    processSampleMulti(hw, outL, outR, nullptr, nullptr);
+}
+
+void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, float& outR,
+                                      float* upperOut, float* lowerOut) {
     // 3-Group Upper/Lower voice routing (verified bit-exact from Slave ROM 0x18E5..0x1935):
     //   Group A (v0..3): always Upper
     //   Group B (v4..5): Lower iff splitActive && (latch2038 bit 3 == 1)
@@ -517,7 +522,7 @@ void AnalogEngine::processSample(const VoiceBoardState& hw, float& outL, float& 
         voice.thermalPhase += voice.thermalInc;
         if (voice.thermalPhase >= 1.0) voice.thermalPhase -= 2.0;
         double thSine = 4.0 * voice.thermalPhase * (1.0 - std::abs(voice.thermalPhase));
-        double thermalDrift = 1.0 + 0.0004 * thSine;
+        double thermalDrift = 1.0 + 0.0004 * thSine * vintageDriftScale_;
 
         const double totalCounts = voice.smoothCutoffCounts + vcfEnv * 245.0 + voice.smoothVcfLfoCv * 126.0;
         double cutoffHz = 62.0 * fastExp2(totalCounts * (1.0 / 36.0)) * voice.cutoffTol * thermalDrift;
@@ -600,6 +605,8 @@ void AnalogEngine::processSample(const VoiceBoardState& hw, float& outL, float& 
     };
     outL = njm4558Rail(mixL);
     outR = njm4558Rail(mixR);
+    if (upperOut != nullptr) *upperOut = njm4558Rail(upperBus * gain);
+    if (lowerOut != nullptr) *lowerOut = njm4558Rail(lowerBus * gain);
 }
 
 } // namespace sx240

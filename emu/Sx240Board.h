@@ -114,6 +114,9 @@ public:
     // Direct NVRAM access for plugin state save/restore (8 KB)
     const std::array<uint8_t, 8192>& nvram() const { return nvram_; }
     void setNvram(const uint8_t* data, size_t size);
+    void copyUpperToLower();
+    void copyLowerToUpper();
+    void swapUpperLower();
 
     // Full machine snapshot (dual 8031 CPUs, NVRAM, Slave RAM, 10x 8253 PITs, 48x S&H DACs,
     // control latches, and VFD/LED panel state) so unsaved edits & active patch survive restarts.

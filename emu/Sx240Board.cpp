@@ -695,4 +695,19 @@ std::string Sx240Board::readNvramPatchName(int program0to47) const {
     return name;
 }
 
+void Sx240Board::copyUpperToLower() {
+    std::memcpy(&nvram_[0x0080], &nvram_[0x0000], 70);
+}
+
+void Sx240Board::copyLowerToUpper() {
+    std::memcpy(&nvram_[0x0000], &nvram_[0x0080], 70);
+}
+
+void Sx240Board::swapUpperLower() {
+    std::array<uint8_t, 70> tmp{};
+    std::memcpy(tmp.data(), &nvram_[0x0000], 70);
+    std::memcpy(&nvram_[0x0000], &nvram_[0x0080], 70);
+    std::memcpy(&nvram_[0x0080], tmp.data(), 70);
+}
+
 } // namespace sx240
