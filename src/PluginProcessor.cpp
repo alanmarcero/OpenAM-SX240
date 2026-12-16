@@ -478,10 +478,7 @@ void OpenAmSx240Processor::drainUiCommandsLocked() {
                 board_.swapUpperLower();
                 break;
             case CmdType::Reboot:
-                if (board_.isReady()) {
-                    board_.reset(cmd.arg1 != 0);
-                    analog_.reset();
-                }
+                // Handled directly off the audio thread in uiReboot() to avoid 2.1s boot stalls in processBlock()
                 break;
         }
     }
@@ -642,7 +639,23 @@ void OpenAmSx240Processor::prepareToPlay(double sampleRate, int /*samplesPerBloc
     lastPpq_ = -1.0;
     midiOutFramer_.reset();
     safetyLimiter_.prepare(sampleRate_);
+    const auto limMode = extSettings_.rt.zeroLatencyMode && extSettings_.rt.limiterMode == int(suite::SafetyLimiter::Mode::Lookahead)
+                       ? suite::SafetyLimiter::Mode::Brickwall
+                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(extSettings_.rt.limiterMode, 0, 3));
+    safetyLimiter_.setMode(limMode);
     setLatencySamples(safetyLimiter_.latencySamples());
+}
+
+void OpenAmSx240Processor::updateLatencyOnMessageThread() {
+    const auto limMode = extSettings_.rt.zeroLatencyMode && extSettings_.rt.limiterMode == int(suite::SafetyLimiter::Mode::Lookahead)
+                       ? suite::SafetyLimiter::Mode::Brickwall
+                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(extSettings_.rt.limiterMode, 0, 3));
+    safetyLimiter_.setMasterVolumeDb(extSettings_.rt.masterVolumeDb);
+    safetyLimiter_.setMode(limMode);
+    safetyLimiter_.setCeilingDb(extSettings_.rt.limiterCeilingDb);
+    const int lat = safetyLimiter_.latencySamples();
+    if (getLatencySamples() != lat)
+        setLatencySamples(lat);
 }
 
 void OpenAmSx240Processor::releaseResources() {}
@@ -667,40 +680,43 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     buffer.clear();
 
     const int numSamples = buffer.getNumSamples();
-    if (numSamples <= 0) return;
-
-    auto mainBus = getBusBuffer(buffer, false, 0);
-    if (mainBus.getNumChannels() <= 0) {
+    const int totalBufCh = buffer.getNumChannels();
+    if (numSamples <= 0 || totalBufCh <= 0) {
         midiMessages.clear();
         return;
     }
-    // Phase 0: Guard mono buffers cleanly (never dereference channel 1 when mono!)
-    float* outL = mainBus.getWritePointer(0);
-    float* outR = (mainBus.getNumChannels() > 1) ? mainBus.getWritePointer(1) : outL;
-    const bool isStereoMain = (mainBus.getNumChannels() > 1);
+
+    // Phase 0: Bounds-checked directly against buffer.getNumChannels() so 1-channel buffers never read OOB!
+    const int bus0Ch = getChannelCountOfBus(false, 0);
+    const int mainCh = std::min(totalBufCh, std::max(1, bus0Ch));
+    float* outL = buffer.getWritePointer(0);
+    float* outR = (mainCh > 1) ? buffer.getWritePointer(1) : outL;
+    const bool isStereoMain = (mainCh > 1);
 
     float* upperL = nullptr;
     float* upperR = nullptr;
-    if (getBusCount(false) > 1 && getBus(false, 1)->isEnabled()) {
-        auto uBus = getBusBuffer(buffer, false, 1);
-        if (uBus.getNumChannels() >= 2) {
-            upperL = uBus.getWritePointer(0);
-            upperR = uBus.getWritePointer(1);
-        }
+    int chOff = bus0Ch;
+    const int bus1Ch = (getBusCount(false) > 1) ? getChannelCountOfBus(false, 1) : 0;
+    if (getBusCount(false) > 1 && getBus(false, 1)->isEnabled() && bus1Ch >= 2 && chOff + 2 <= totalBufCh) {
+        upperL = buffer.getWritePointer(chOff);
+        upperR = buffer.getWritePointer(chOff + 1);
     }
+    chOff += bus1Ch;
+
     float* lowerL = nullptr;
     float* lowerR = nullptr;
-    if (getBusCount(false) > 2 && getBus(false, 2)->isEnabled()) {
-        auto lBus = getBusBuffer(buffer, false, 2);
-        if (lBus.getNumChannels() >= 2) {
-            lowerL = lBus.getWritePointer(0);
-            lowerR = lBus.getWritePointer(1);
-        }
+    const int bus2Ch = (getBusCount(false) > 2) ? getChannelCountOfBus(false, 2) : 0;
+    if (getBusCount(false) > 2 && getBus(false, 2)->isEnabled() && bus2Ch >= 2 && chOff + 2 <= totalBufCh) {
+        lowerL = buffer.getWritePointer(chOff);
+        lowerR = buffer.getWritePointer(chOff + 1);
     }
 
     const auto rt = rtSettingsBuf_.read();
+    const auto limMode = rt.zeroLatencyMode && rt.limiterMode == int(suite::SafetyLimiter::Mode::Lookahead)
+                       ? suite::SafetyLimiter::Mode::Brickwall
+                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(rt.limiterMode, 0, 3));
     safetyLimiter_.setMasterVolumeDb(rt.masterVolumeDb);
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(rt.limiterMode));
+    safetyLimiter_.setMode(limMode);
     safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
 
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
@@ -783,13 +799,12 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
-    if (isStereoMain) {
-        safetyLimiter_.process(outL, outR, numSamples);
-        auto& bridge = suite::StandaloneAudioBridge::instance();
-        bridge.mixMetronomeIfEnabled(outL, outR, numSamples, sampleRate_);
-        const float* tapPtrs[2] = { outL, outR };
-        bridge.tapAudioBlock(tapPtrs, 2, numSamples);
-    }
+    // Run SafetyLimiter (master volume dB + limiter), metronome, and WAV tap on BOTH stereo and mono tracks!
+    safetyLimiter_.process(outL, isStereoMain ? outR : outL, numSamples);
+    auto& bridge = suite::StandaloneAudioBridge::instance();
+    bridge.mixMetronomeIfEnabled(outL, isStereoMain ? outR : outL, numSamples, sampleRate_);
+    const float* tapPtrs[2] = { outL, isStereoMain ? outR : outL };
+    bridge.tapAudioBlock(tapPtrs, 2, numSamples);
 
     float pkL = 0.0f, pkR = 0.0f;
     for (int i = 0; i < numSamples; ++i) {
@@ -897,6 +912,7 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
                             extSettings_.rt.limiterMode = prevLim;
                         }
                         rtSettingsBuf_.publish(extSettings_.rt);
+                        updateLatencyOnMessageThread();
                     }
                 }
                 if (auto abTree = root.getChildWithName("OpenAMAbCompare"); abTree.isValid()) {
@@ -1187,10 +1203,15 @@ void OpenAmSx240Processor::uiSwitchFirmware(FirmwareVariant variant) {
 }
 
 void OpenAmSx240Processor::uiReboot(bool coldReset) {
-    UiCmd cmd;
-    cmd.type = CmdType::Reboot;
-    cmd.arg1 = coldReset ? 1 : 0;
-    uiCmdFifo_.push(cmd);
+    // Execute 2.1s dual-8031 boot sequence off the audio thread so processBlock() never stalls!
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        if (board_.isReady()) {
+            board_.reset(coldReset);
+            analog_.reset();
+            publishUiSnapshotLocked();
+        }
+    }
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -1234,7 +1255,12 @@ void OpenAmSx240Processor::swapUpperLower() {
 void OpenAmSx240Processor::publishUiSnapshotLocked() {
     UiSnapshotPod pod;
     pod.panel = board_.panelState();
-    copyCStr(pod.vfdAscii, board_.isReady() ? board_.decodeVfdAscii() : std::string("NO ROM  "));
+    if (board_.isReady()) {
+        board_.decodeVfdAsciiFixed(pod.vfdAscii, sizeof(pod.vfdAscii));
+    } else {
+        std::strncpy(pod.vfdAscii, "NO ROM  ", sizeof(pod.vfdAscii) - 1);
+        pod.vfdAscii[sizeof(pod.vfdAscii) - 1] = '\0';
+    }
     pod.activeParamIdx = board_.activeParamMatrixIndex();
     pod.activeVoices = analog_.activeVoiceMask();
     for (int v = 0; v < 8; ++v) pod.voiceEnvs[size_t(v)] = analog_.voiceEnvLevel(v);
@@ -1325,14 +1351,12 @@ size_t OpenAmSx240Processor::pendingCcQueueSizeForTesting() const {
 void OpenAmSx240Processor::applyExtendedSettings(const suite::ExtendedSettings& next) {
     extSettings_ = next;
     rtSettingsBuf_.publish(extSettings_.rt);
-    safetyLimiter_.setMasterVolumeDb(extSettings_.rt.masterVolumeDb);
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(extSettings_.rt.limiterMode));
-    safetyLimiter_.setCeilingDb(extSettings_.rt.limiterCeilingDb);
-    setLatencySamples(safetyLimiter_.latencySamples());
+    updateLatencyOnMessageThread();
     lastSession_.markDirty();
 }
 
 suite::HardwareRomInfo OpenAmSx240Processor::buildHardwareRomInfo() const {
+    std::lock_guard<std::mutex> lock(boardMutex_);
     suite::HardwareRomInfo info;
     info.isHardwareEmulator = true;
     info.expectedFiles = "sx240mst.bin (16 KB Tauntek/Stock Master) + sx240slv.bin (8 KB Slave)";
@@ -1435,7 +1459,7 @@ bool OpenAmSx240Processor::loadPatchRecord(const suite::PatchRecord& rec) {
         }
         juce::MemoryBlock mb;
         if (rec.sourceFile.loadFileAsData(mb) && mb.getSize() > 0) {
-            applyPatchStateBlock(mb);
+            applyPatchStateBlock(mb, true);
             patchManager_.recordRecent(rec.uri);
             patchDirty_.store(false, std::memory_order_relaxed);
             return true;
@@ -1453,12 +1477,26 @@ juce::MemoryBlock OpenAmSx240Processor::capturePatchStateBlock() {
     return mb;
 }
 
-void OpenAmSx240Processor::applyPatchStateBlock(const juce::MemoryBlock& mb) {
+void OpenAmSx240Processor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked) {
     if (mb.getSize() == 0) return;
     if (auto root = getXmlFromBinary(mb.getData(), int(mb.getSize()))) {
+        std::vector<std::pair<juce::String, float>> lockedVals;
+        if (preserveLocked) {
+            for (auto* p : getParameters()) {
+                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p)) {
+                    const auto id = ranged->getParameterID();
+                    if (midiCc_.isLocked(id) || (extSettings_.rt.lockMasterSection && id == "master_vol"))
+                        lockedVals.emplace_back(id, ranged->getValue());
+                }
+            }
+        }
         if (auto* px = root->getChildByName(apvts_.state.getType())) {
             restoringState_.store(true, std::memory_order_release);
             apvts_.replaceState(juce::ValueTree::fromXml(*px));
+            for (const auto& [id, normVal] : lockedVals) {
+                if (auto* p = apvts_.getParameter(id))
+                    p->setValueNotifyingHost(normVal);
+            }
             restoringState_.store(false, std::memory_order_release);
         }
         const int prog = root->getIntAttribute("program", currentProgram_.load(std::memory_order_relaxed));
@@ -1469,11 +1507,13 @@ void OpenAmSx240Processor::applyPatchStateBlock(const juce::MemoryBlock& mb) {
     }
 }
 
-bool OpenAmSx240Processor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId) {
+bool OpenAmSx240Processor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId, const juce::String& category) {
     juce::File folder = userBanksRoot_.getChildFile("User");
+    juce::String actualBankId = "user_default";
     for (const auto& b : patchManager_.banks()) {
         if (b.id == bankId && b.kind == suite::BankKind::User && b.folderPath.getFullPathName().isNotEmpty()) {
             folder = b.folderPath;
+            actualBankId = b.id;
             break;
         }
     }
@@ -1485,19 +1525,26 @@ bool OpenAmSx240Processor::saveCurrentPatchToUserBank(const juce::String& name, 
     lastSavedBlock_ = mb;
     patchDirty_.store(false, std::memory_order_relaxed);
     rebuildPatchManagerBanks();
+    if (category.isNotEmpty()) {
+        const juce::String uri = actualBankId + "::" + safe;
+        auto meta = patchManager_.metadataFor(uri);
+        meta.customCategory = category;
+        patchManager_.setMetadata(uri, meta);
+    }
     lastSession_.markDirty();
     return true;
 }
 
 bool OpenAmSx240Processor::revertToSavedPatch() {
     if (lastSavedBlock_.getSize() == 0) return false;
-    applyPatchStateBlock(lastSavedBlock_);
+    applyPatchStateBlock(lastSavedBlock_, false);
     patchDirty_.store(false, std::memory_order_relaxed);
     return true;
 }
 
 void OpenAmSx240Processor::initPatch() {
     for (const auto& p : kCcParams) {
+        if (midiCc_.isLocked(p.id)) continue;
         if (auto* param = apvts_.getParameter(p.id)) {
             param->setValueNotifyingHost(param->convertTo0to1(float(p.defVal)));
         }
@@ -1522,7 +1569,7 @@ void OpenAmSx240Processor::copyPatchToClipboard() {
 
 bool OpenAmSx240Processor::pastePatchFromClipboard() {
     if (clipboardBlock_.getSize() == 0) return false;
-    applyPatchStateBlock(clipboardBlock_);
+    applyPatchStateBlock(clipboardBlock_, true);
     pushUndoSnapshot("Paste");
     lastSession_.markDirty();
     return true;
@@ -1535,7 +1582,7 @@ bool OpenAmSx240Processor::importPatchFile(const juce::File& file) {
     if (ext == ".sx240patch" || ext == ".xml") {
         juce::MemoryBlock mb;
         if (file.loadFileAsData(mb) && mb.getSize() > 0) {
-            applyPatchStateBlock(mb);
+            applyPatchStateBlock(mb, true);
             return true;
         }
         return false;
@@ -1665,12 +1712,49 @@ juce::File OpenAmSx240Processor::renderPreviewWav() {
     constexpr int kTotal = kRate * 2;
     juce::AudioBuffer<float> buf(2, kTotal);
     buf.clear();
-    for (int i = 0; i < kTotal; ++i) {
-        const float t = float(i) / float(kRate);
-        const float env = std::exp(-t * 1.4f);
-        const float s = 0.25f * env * (std::sin(6.283185f * 220.0f * t) + 0.5f * std::sin(6.283185f * 330.0f * t));
-        buf.setSample(0, i, s);
-        buf.setSample(1, i, s);
+
+    bool renderedHw = false;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        if (board_.isReady()) {
+            const auto savedSnap = board_.saveSnapshot();
+            sx240::AnalogEngine previewAnalog = analog_;
+            previewAnalog.setSampleRate(double(kRate));
+            static constexpr int kChordKeys[3] = { 24, 28, 31 };
+            for (int k : kChordKeys) board_.setKeyState(k, true);
+            const double usPerSamp = 1000000.0 / double(kRate);
+            double usAcc = 0.0;
+            auto hw = board_.getVoiceBoardState();
+            for (int i = 0; i < kTotal; ++i) {
+                if (i == kRate) {
+                    for (int k : kChordKeys) board_.setKeyState(k, false);
+                }
+                usAcc += usPerSamp;
+                const int s = int(usAcc);
+                if (s > 0) {
+                    board_.stepMicroseconds(s);
+                    usAcc -= double(s);
+                }
+                if ((i & 3) == 0) hw = board_.getVoiceBoardState();
+                float l = 0.0f, r = 0.0f;
+                previewAnalog.processSample(hw, l, r);
+                buf.setSample(0, i, l);
+                buf.setSample(1, i, r);
+            }
+            board_.loadSnapshot(savedSnap);
+            renderedHw = true;
+        }
+    }
+    if (!renderedHw) {
+        static constexpr float kFreqs[3] = { 261.63f, 329.63f, 392.00f };
+        for (int i = 0; i < kTotal; ++i) {
+            const float t = float(i) / float(kRate);
+            const float env = std::exp(-t * 1.4f) * (1.0f - std::exp(-t * 100.0f));
+            float s = 0.0f;
+            for (float f : kFreqs) s += 0.16f * std::sin(6.283185f * f * t);
+            buf.setSample(0, i, s * env);
+            buf.setSample(1, i, s * env);
+        }
     }
     dst.deleteFile();
     juce::WavAudioFormat wav;

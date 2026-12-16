@@ -143,6 +143,7 @@ public:
 
     // Helper: decode current 8-character VFD display to human-readable ASCII string (left-to-right!)
     std::string decodeVfdAscii() const;
+    void decodeVfdAsciiFixed(char* dst, size_t dstSize) const noexcept;
 
     // Helper: decode active parameter index (0..41) from Master's 0x2500..0x2505 LEDs, or -1 if none
     int activeParamMatrixIndex() const;

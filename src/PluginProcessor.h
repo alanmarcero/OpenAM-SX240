@@ -129,7 +129,7 @@ public:
 
     void rebuildPatchManagerBanks();
     bool loadPatchRecord(const suite::PatchRecord& rec);
-    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId);
+    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId, const juce::String& category = {});
     bool revertToSavedPatch();
     void initPatch();
     void mutateCurrentPatch(float amount01);
@@ -235,7 +235,8 @@ private:
     void emitOutgoingMidi(juce::MidiBuffer& midiMessages);
     void publishUiSnapshotLocked();
     juce::MemoryBlock capturePatchStateBlock();
-    void applyPatchStateBlock(const juce::MemoryBlock& mb);
+    void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
+    void updateLatencyOnMessageThread();
 
     mutable std::mutex boardMutex_;
     sx240::Sx240Board board_;

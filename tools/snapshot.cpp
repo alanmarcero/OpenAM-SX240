@@ -101,13 +101,19 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         }
     };
 
-    // 1. Phase 0: Mono buffer safety (never crash on 1-channel buffer!)
+    // 1. Phase 0: Mono buffer safety (128 & 2048 samples under stereo Bus 0 — never crash / OOB!)
     {
-        juce::AudioBuffer<float> monoBuf(1, 128);
-        juce::MidiBuffer midi;
-        midi.addEvent(juce::MidiMessage::noteOn(1, 60, uint8_t(100)), 0);
-        proc.processBlock(monoBuf, midi);
-        check(std::isfinite(monoBuf.getSample(0, 0)), "Phase 0: Mono AudioBuffer processed safely without OOB");
+        for (int n : {128, 2048}) {
+            juce::AudioBuffer<float> monoBuf(1, n);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, uint8_t(100)), 0);
+            proc.processBlock(monoBuf, midi);
+            bool finite = true;
+            for (int i = 0; i < n; ++i) {
+                if (!std::isfinite(monoBuf.getSample(0, i))) finite = false;
+            }
+            check(finite, "Phase 0: Mono AudioBuffer (128 & 2048) processed safely without OOB");
+        }
     }
 
     // 2. Phase 0: CC 120 / CC 123 intercepted IMMEDIATELY (not queued in ccRing_) and clears midiKeys_
@@ -213,6 +219,45 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         check(proc.patchManager().banks().size() >= 2 && proc.patchManager().banks()[0].patches.size() == 48,
               "Phase 1: PatchBankManager exposes 48 NVRAM patches + User banks");
         tmpDir.deleteRecursively();
+    }
+
+    // 5b. Regressions: zeroLatencyMode PDC, parameter lock protection on initPatch, LastSessionState restart recall
+    {
+        auto sLat = proc2.getExtendedSettings();
+        sLat.rt.limiterMode = int(suite::SafetyLimiter::Mode::Lookahead);
+        sLat.rt.zeroLatencyMode = false;
+        proc2.applyExtendedSettings(sLat);
+        check(proc2.getLatencySamples() == suite::SafetyLimiter::kLookaheadSamples,
+              "Regression: Lookahead limiter reports 64-sample PDC latency");
+        sLat.rt.zeroLatencyMode = true;
+        proc2.applyExtendedSettings(sLat);
+        check(proc2.getLatencySamples() == 0,
+              "Regression: zeroLatencyMode forces 0-sample PDC latency");
+
+        if (auto* p = proc2.apvts().getParameter("vcf_res")) p->setValueNotifyingHost(p->convertTo0to1(68.0f));
+        proc2.midiCc().setLocked("vcf_res", true);
+        proc2.initPatch();
+        check(juce::roundToInt(proc2.apvts().getRawParameterValue("vcf_res")->load()) == 68,
+              "Regression: initPatch preserves locked vcf_res parameter");
+
+        const auto tmpSess = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("sx240_sess_" + juce::String::toHexString(juce::Random::getSystemRandom().nextInt64()) + ".bin");
+        {
+            OpenAmSx240Processor pA;
+            pA.lastSessionForTesting().enableForTesting(tmpSess);
+            pA.setCurrentProgram(11);
+            if (auto* p = pA.apvts().getParameter("vcf_cutoff")) p->setValueNotifyingHost(p->convertTo0to1(74.0f));
+            check(pA.lastSessionForTesting().isDirty(), "Regression: LastSessionState marked dirty on edit");
+        }
+        check(tmpSess.existsAsFile(), "Regression: LastSessionState flushed on shutdown");
+        {
+            OpenAmSx240Processor pB;
+            pB.lastSessionForTesting().enableForTesting(tmpSess);
+            check(pB.getCurrentProgram() == 11, "Regression: LastSessionState recalled program 11");
+            check(juce::roundToInt(pB.apvts().getRawParameterValue("vcf_cutoff")->load()) == 74,
+                  "Regression: LastSessionState recalled vcf_cutoff=74");
+        }
+        tmpSess.deleteFile();
     }
 
     // 6. Phase 1 & 3: QWERTY default OFF, collapsible keyboard, overlays open/paint/close cleanly

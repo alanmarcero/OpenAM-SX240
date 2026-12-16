@@ -239,7 +239,7 @@ OpenAmSx240Editor::OpenAmSx240Editor(OpenAmSx240Processor& proc)
             applyAspectAndSize(computeFittedWidth(this, sx240ui::Sx240Panel::kLogicalW, totalH, sx240ui::Sx240Panel::kLogicalW));
             return;
         }
-        applyAspectAndSize(juce::roundToInt(sx240ui::Sx240Panel::kLogicalW * std::clamp(factor, 0.55f, 1.50f)));
+        applyAspectAndSize(juce::roundToInt(sx240ui::Sx240Panel::kLogicalW * std::clamp(factor, 0.50f, 2.00f)));
     };
     cb.onOpenSettings = [this] { toggleExtendedSettingsOverlay(); };
 
@@ -355,9 +355,15 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
         processor_.uiSetKey(24, true);
         processor_.uiSetKey(28, true);
         processor_.uiSetKey(31, true);
+        juce::Timer::callAfterDelay(550, [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)] {
+            if (safe == nullptr) return;
+            safe->processor_.uiSetKey(24, false);
+            safe->processor_.uiSetKey(28, false);
+            safe->processor_.uiSetKey(31, false);
+        });
     };
-    cb.onSavePatch = [this](const juce::String& n, const juce::String&) {
-        processor_.saveCurrentPatchToUserBank(n, "user_default");
+    cb.onSavePatch = [this](const juce::String& n, const juce::String& cat) {
+        processor_.saveCurrentPatchToUserBank(n, "user_default", cat);
     };
     cb.onSavePatchAs = cb.onSavePatch;
     cb.onRevertPatch = [this] { processor_.revertToSavedPatch(); };
