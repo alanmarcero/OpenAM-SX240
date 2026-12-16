@@ -10,9 +10,10 @@ namespace suite
 {
 
 // Persists a plugin's most recent full state (settings, active patch, and live edits)
-// to user app-data so both the VSTi (on DAW reset/new session) and the Standalone .exe
+// to user app-data so both the VSTi (on DAW reset/new session) and the Standalone app
 // (on restart, including crash recovery) recall where the user left off.
 // Saved DAW projects still override this cleanly via setStateInformation().
+// Uses InterProcessLock + atomic TemporaryFile swap so concurrent DAW instances never corrupt state.
 class LastSessionState final : private juce::AudioProcessorParameter::Listener,
                                private juce::AudioProcessorListener,
                                private juce::Timer
@@ -47,7 +48,8 @@ public:
     LastSessionState(juce::AudioProcessor &processor, juce::String pluginFolderName)
         : processor_(processor),
           pluginFolderName_(std::move(pluginFolderName)),
-          enabled_(processor.wrapperType != juce::AudioProcessor::wrapperType_Undefined)
+          enabled_(processor.wrapperType != juce::AudioProcessor::wrapperType_Undefined
+                   && !isPluginHelperProcess())
     {
     }
 
@@ -105,15 +107,17 @@ public:
     {
         if (inStartupRestore_)
             return false;
-        if (standaloneInitReloadPending_) {
-            standaloneInitReloadPending_ = false;
-            if (restoredFromDisk_ && processor_.getActiveEditor() == nullptr) {
-                const auto settingsFile = standaloneSettingsFile();
-                if (settingsFile.existsAsFile()
-                    && restoredFileTimeMs_ > settingsFile.getLastModificationTime().toMilliseconds()) {
-                    return true;
-                }
-            }
+        if (!standaloneInitReloadPending_)
+            return false;
+
+        standaloneInitReloadPending_ = false;
+        if (!restoredFromDisk_ || processor_.getActiveEditor() != nullptr)
+            return false;
+
+        const auto settingsFile = standaloneSettingsFile();
+        if (settingsFile.existsAsFile()
+            && restoredFileTimeMs_ > settingsFile.getLastModificationTime().toMilliseconds()) {
+            return true;
         }
         return false;
     }
@@ -131,13 +135,20 @@ public:
     {
         if (!enabled_.load(std::memory_order_relaxed))
             return false;
-        const auto file = storageFile();
-        if (!file.existsAsFile())
-            return false;
 
+        const auto file = storageFile();
         juce::MemoryBlock data;
-        if (!file.loadFileAsData(data) || data.getSize() == 0)
-            return false;
+        int64_t modTimeMs = 0;
+        {
+            juce::InterProcessLock ipcLock(lockNameFor(file));
+            if (!ipcLock.enter(250))
+                return false;
+            if (!file.existsAsFile())
+                return false;
+            if (!file.loadFileAsData(data) || data.getSize() == 0)
+                return false;
+            modTimeMs = file.getLastModificationTime().toMilliseconds();
+        }
 
         const ScopedSuppression guard(*this);
         inStartupRestore_ = true;
@@ -145,7 +156,7 @@ public:
         inStartupRestore_ = false;
 
         restoredFromDisk_ = true;
-        restoredFileTimeMs_ = file.getLastModificationTime().toMilliseconds();
+        restoredFileTimeMs_ = modTimeMs;
         standaloneInitReloadPending_ = (processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone);
         dirty_.store(false, std::memory_order_release);
         lastObservedGen_ = changeGeneration_.load(std::memory_order_acquire);
@@ -173,12 +184,19 @@ public:
 
         const auto file = storageFile();
         file.getParentDirectory().createDirectory();
-        juce::TemporaryFile tmp(file);
-        if (tmp.getFile().replaceWithData(data.getData(), data.getSize()))
-            tmp.overwriteTargetFileWithTemporary();
+
+        bool written = false;
+        {
+            juce::InterProcessLock ipcLock(lockNameFor(file));
+            if (ipcLock.enter(250)) {
+                juce::TemporaryFile tmp(file);
+                if (tmp.getFile().replaceWithData(data.getData(), data.getSize()))
+                    written = tmp.overwriteTargetFileWithTemporary();
+            }
+        }
 
         pendingTicks_ = 0;
-        if (changeGeneration_.load(std::memory_order_acquire) == genBefore)
+        if (written && changeGeneration_.load(std::memory_order_acquire) == genBefore)
             dirty_.store(false, std::memory_order_release);
     }
 
@@ -214,6 +232,20 @@ public:
     bool isDirty() const noexcept { return dirty_.load(std::memory_order_acquire); }
 
 private:
+    static bool isPluginHelperProcess()
+    {
+        const auto exe = juce::File::getSpecialLocation(juce::File::hostApplicationPath)
+                             .getFileNameWithoutExtension()
+                             .toLowerCase();
+        return exe.contains("vst3_helper") || exe.contains("lv2_helper");
+    }
+
+    static juce::String lockNameFor(const juce::File &file)
+    {
+        const auto h = static_cast<uint64_t>(file.getFullPathName().hashCode64());
+        return "OpenAMSuite_Session_" + juce::String::toHexString(static_cast<juce::int64>(h));
+    }
+
     juce::File standaloneSettingsFile() const
     {
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -230,10 +262,10 @@ private:
         const auto &params = processor_.getParameters();
         attachedParams_.reserve(static_cast<size_t>(params.size()));
         for (auto *p : params) {
-            if (p != nullptr) {
-                p->addListener(this);
-                attachedParams_.push_back(p);
-            }
+            if (p == nullptr)
+                continue;
+            p->addListener(this);
+            attachedParams_.push_back(p);
         }
     }
 
@@ -252,19 +284,14 @@ private:
 
     void startAutosaveTimerIfNeeded()
     {
-        if (enabled_.load(std::memory_order_relaxed)
-            && juce::MessageManager::getInstanceWithoutCreating() != nullptr) {
+        if (!enabled_.load(std::memory_order_relaxed))
+            return;
+        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
             startTimer(400);
-        }
     }
 
-    void parameterValueChanged(int, float) override
-    {
-        markDirty();
-    }
-
+    void parameterValueChanged(int, float) override { markDirty(); }
     void parameterGestureChanged(int, bool) override {}
-
     void audioProcessorParameterChanged(juce::AudioProcessor *, int, float) override {}
 
     void audioProcessorChanged(juce::AudioProcessor *, const ChangeDetails &details) override

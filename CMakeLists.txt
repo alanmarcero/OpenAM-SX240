@@ -19,6 +19,10 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(CTest)
+enable_testing()
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenAMSuite.cmake)
+
 # Pure C++17 hardware emulator + analog DSP core (no JUCE dependency)
 add_library(sx240_core STATIC
     emu/Cpu8051.cpp
@@ -39,12 +43,17 @@ option(SX240_BUILD_TESTS "Build 8051 CPU and SX-240 hardware tests" ON)
 if(SX240_BUILD_TESTS)
     add_executable(test_8051 tests/test_8051.cpp)
     target_link_libraries(test_8051 PRIVATE sx240_core)
+    add_test(NAME sx240_cpu_8051 COMMAND test_8051)
 
     add_executable(test_analog_circuits tests/test_analog_circuits.cpp)
     target_link_libraries(test_analog_circuits PRIVATE sx240_core)
+    add_test(NAME sx240_analog_circuits COMMAND test_analog_circuits)
 
     add_executable(test_sx240_hw tests/test_sx240_hw.cpp)
     target_link_libraries(test_sx240_hw PRIVATE sx240_core)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/sx240mst.bin")
+        add_test(NAME sx240_hw_rom_tests COMMAND test_sx240_hw)
+    endif()
 endif()
 
 option(SX240_BUILD_PLUGIN "Build JUCE VST3 / Standalone plugin" ON)
@@ -84,7 +93,7 @@ if(SX240_BUILD_PLUGIN)
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT TRUE
         IS_MIDI_EFFECT FALSE
-        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         COPY_PLUGIN_AFTER_BUILD FALSE
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
@@ -108,8 +117,14 @@ if(SX240_BUILD_PLUGIN)
         PRIVATE
             sx240_core
             juce::juce_audio_utils
+            juce::juce_gui_extra
         PUBLIC
             juce::juce_recommended_config_flags)
+
+    openam_configure_audio_drivers(OpenAMSX240)
+    openam_attach_low_latency_standalone(OpenAMSX240 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(OpenAMSX240 "com.alanmarcero.openamsx240" instrument synthesizer polyphonic stereo)
+    openam_sign_macos_bundles(OpenAMSX240)
 
     option(SX240_SNAPSHOT "Build headless UI screenshot and verification tool" ON)
     if(SX240_SNAPSHOT)
@@ -128,6 +143,8 @@ if(SX240_BUILD_PLUGIN)
         target_link_libraries(OpenAmSx240Shot PRIVATE
             sx240_core
             juce::juce_audio_utils
+            juce::juce_gui_extra
             juce::juce_recommended_config_flags)
+        add_test(NAME sx240_ui_suite_checks COMMAND OpenAmSx240Shot --verify-ui)
     endif()
 endif()

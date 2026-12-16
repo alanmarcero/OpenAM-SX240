@@ -16,9 +16,19 @@ class Sx240Panel : public juce::Component, private juce::Timer {
 public:
     static constexpr int kLogicalW = 1440;
     static constexpr int kLogicalH = 750;
+    static constexpr int kNoKbH    = 525;
 
     explicit Sx240Panel(OpenAmSx240Processor& proc);
     ~Sx240Panel() override;
+
+    std::function<void(const juce::String&, const juce::String&, int, bool, bool, const juce::String&)> onHoverInfo;
+    std::function<void()> onToggleParamOverlay;
+
+    void setQwertyEnabled(bool enabled) noexcept { qwertyEnabled_ = enabled; setWantsKeyboardFocus(enabled); }
+    void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
+    void setKeyboardVisible(bool visible) { keyboardVisible_ = visible; repaint(); }
+    bool isKeyboardVisible() const noexcept { return keyboardVisible_; }
+    int currentLogicalH() const noexcept { return keyboardVisible_ ? kLogicalH : kNoKbH; }
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -135,6 +145,15 @@ private:
     bool draggingMod_ = false;
     bool draggingVol_ = false;
     bool draggingLowerVol_ = false;
+    float sliderDragNorm_ = 0.0f;
+    float sliderDragLastY_ = 0.0f;
+    bool qwertyEnabled_ = false;
+    bool scrollWheelEnabled_ = true;
+    bool keyboardVisible_ = true;
+    juce::RangedAudioParameter* activeGestureParam_ = nullptr;
+
+    void beginGestureFor(const char* paramId);
+    void endGesture();
 
     int mouseKeyDown_ = -1;
     std::array<bool, 61> qwertyKeys_{};

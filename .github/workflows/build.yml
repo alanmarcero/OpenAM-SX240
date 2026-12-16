@@ -74,6 +74,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/Standalone/OpenAM-SX240.exe" dist/
           Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/VST3/OpenAM-SX240.vst3" dist/
+          if (Test-Path "build/OpenAMSX240_artefacts/Release/CLAP") { Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/CLAP/*" dist/ }
           Copy-Item README.md, LICENSE dist/
           Compress-Archive -Path dist/* -DestinationPath "OpenAM-SX240-$v-${{ matrix.name }}.zip"
 
@@ -89,6 +90,7 @@ jobs:
           cp -R "$art/VST3/"* dist/
           if [ -d "$art/AU" ]; then cp -R "$art/AU/"* dist/; fi
           if [ -d "$art/LV2" ]; then cp -R "$art/LV2/"* dist/; fi
+          if [ -d "$art/CLAP" ]; then cp -R "$art/CLAP/"* dist/; fi
           cp README.md LICENSE dist/
           (cd dist && zip -r -y "../OpenAM-SX240-$v-${{ matrix.name }}.zip" .)
 
