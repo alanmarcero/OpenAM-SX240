@@ -232,7 +232,8 @@ inline double AnalogEngine::polyBlamp2(double t, double dt) {
 // Fast exact-to-0.01-cent 2^x for SSM2044 exponential converter (zero libm pow() overhead!)
 inline double AnalogEngine::fastExp2(double x) {
     x = std::clamp(x, -16.0, 16.0);
-    int xi = int(std::floor(x));
+    int xi = int(x);
+    if (double(xi) > x) --xi;
     double xf = x - double(xi);
     // Degree-4 minimax polynomial for 2^xf on [0, 1] (max relative error < 1.5e-5 = 0.025 cents!)
     double p = 1.0 + xf * (0.69314718 + xf * (0.24022651 + xf * (0.05550411 + xf * 0.01112220)));
