@@ -632,18 +632,20 @@ void OpenAmSx240Processor::emitOutgoingMidi(juce::MidiBuffer& midiMessages) {
 }
 
 void OpenAmSx240Processor::prepareToPlay(double sampleRate, int /*samplesPerBlock*/) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    sampleRate_ = std::max(8000.0, sampleRate);
-    analog_.setSampleRate(sampleRate_);
-    usAccum_ = 0.0;
-    lastPpq_ = -1.0;
-    midiOutFramer_.reset();
-    safetyLimiter_.prepare(sampleRate_);
-    const auto limMode = extSettings_.rt.zeroLatencyMode && extSettings_.rt.limiterMode == int(suite::SafetyLimiter::Mode::Lookahead)
-                       ? suite::SafetyLimiter::Mode::Brickwall
-                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(extSettings_.rt.limiterMode, 0, 3));
-    safetyLimiter_.setMode(limMode);
-    setLatencySamples(safetyLimiter_.latencySamples());
+    int latency = 0;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        sampleRate_ = std::max(8000.0, sampleRate);
+        analog_.setSampleRate(sampleRate_);
+        usAccum_ = 0.0;
+        lastPpq_ = -1.0;
+        midiOutFramer_.reset();
+        safetyLimiter_.prepare(sampleRate_);
+        const auto limMode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
+        safetyLimiter_.setMode(limMode);
+        latency = suite::SafetyLimiter::latencyForMode(limMode);
+    }
+    setLatencySamples(latency);
 }
 
 void OpenAmSx240Processor::updateLatencyOnMessageThread() {

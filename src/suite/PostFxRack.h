@@ -45,7 +45,7 @@ public:
 
     void prepare(double sampleRate)
     {
-        sr_ = std::max(8000.0, sampleRate);
+        sr_ = std::isfinite(sampleRate) ? std::clamp(sampleRate, 8000.0, 768000.0) : 48000.0;
         const int maxDelay = std::max(4096, static_cast<int>(std::ceil(sr_ * 2.1)));
         delayBufL_.assign(static_cast<size_t>(maxDelay), 0.0f);
         delayBufR_.assign(static_cast<size_t>(maxDelay), 0.0f);
@@ -107,43 +107,47 @@ public:
             right = left;
         const bool stereo = (right != left);
 
-        const bool eqActive = (std::abs(p.eqLowDb) > 0.05f || std::abs(p.eqMidDb) > 0.05f || std::abs(p.eqHighDb) > 0.05f);
+        const float eqLowDb = safeClampF(p.eqLowDb, -12.0f, 12.0f, 0.0f);
+        const float eqMidDb = safeClampF(p.eqMidDb, -12.0f, 12.0f, 0.0f);
+        const float eqMidHz = safeClampF(p.eqMidHz, 250.0f, 4000.0f, 1000.0f);
+        const float eqHighDb = safeClampF(p.eqHighDb, -12.0f, 12.0f, 0.0f);
+        const bool eqActive = (std::abs(eqLowDb) > 0.05f || std::abs(eqMidDb) > 0.05f || std::abs(eqHighDb) > 0.05f);
         if (eqActive)
-            updateEqCoeffs(p);
+            updateEqCoeffs(eqLowDb, eqMidDb, eqMidHz, eqHighDb);
 
-        const float driveAmt = std::clamp(p.drive, 0.0f, 1.0f);
+        const float driveAmt = safeClampF(p.drive, 0.0f, 1.0f, 0.0f);
         const float driveGain = 1.0f + driveAmt * 6.0f;
         const float driveNorm = 1.0f / std::tanh(driveGain);
 
-        const double chorusInc = std::clamp(static_cast<double>(p.chorusRateHz), 0.05, 8.0) / sr_;
+        const double chorusInc = safeClampD(static_cast<double>(p.chorusRateHz), 0.05, 8.0, 0.65) / sr_;
         const float chorusBaseSamp = static_cast<float>(sr_ * 0.012);
-        const float chorusModSamp = static_cast<float>(sr_ * 0.006 * std::clamp(p.chorusDepth, 0.0f, 1.0f));
-        const float chorusMix = std::clamp(p.chorusMix, 0.0f, 1.0f);
+        const float chorusModSamp = static_cast<float>(sr_ * 0.006 * safeClampF(p.chorusDepth, 0.0f, 1.0f, 0.35f));
+        const float chorusMix = safeClampF(p.chorusMix, 0.0f, 1.0f, 0.30f);
 
         const float delayTimeSec = computeDelaySeconds(p, bpm);
         const int maxD = static_cast<int>(delayBufL_.size()) - 2;
         const int delaySamplesL = std::clamp(static_cast<int>(std::round(delayTimeSec * sr_)), 1, maxD);
         const int delaySamplesR = std::clamp(static_cast<int>(std::round(delayTimeSec * sr_ * 0.75)), 1, maxD);
-        const float delayFb = std::clamp(p.delayFeedback, 0.0f, 0.88f);
-        const float delayDampBase = std::clamp(p.delayDamp, 0.0f, 0.92f);
-        const float delayMix = std::clamp(p.delayMix, 0.0f, 1.0f);
+        const float delayFb = safeClampF(p.delayFeedback, 0.0f, 0.88f, 0.35f);
+        const float delayDampBase = safeClampF(p.delayDamp, 0.0f, 0.92f, 0.45f);
+        const float delayMix = safeClampF(p.delayMix, 0.0f, 1.0f, 0.25f);
         const bool delayActive = p.delayOn && delayMix > 0.001f;
         const float delayDamp = (delayActive && delayDampBase > 0.0f)
                                     ? static_cast<float>(std::pow(static_cast<double>(delayDampBase), 44100.0 / sr_))
                                     : 0.0f;
 
-        const float revFb = 0.70f + 0.25f * std::clamp(p.reverbSize, 0.0f, 1.0f);
-        const float revDampBase = std::clamp(p.reverbDamp, 0.0f, 0.92f);
-        const float revMix = std::clamp(p.reverbMix, 0.0f, 1.0f);
+        const float revFb = 0.70f + 0.25f * safeClampF(p.reverbSize, 0.0f, 1.0f, 0.62f);
+        const float revDampBase = safeClampF(p.reverbDamp, 0.0f, 0.92f, 0.45f);
+        const float revMix = safeClampF(p.reverbMix, 0.0f, 1.0f, 0.22f);
         const bool revActive = p.reverbOn && revMix > 0.001f;
         const float revDamp = (revActive && revDampBase > 0.0f)
                                   ? static_cast<float>(std::pow(static_cast<double>(revDampBase), 44100.0 / sr_))
                                   : 0.0f;
-        const float width = std::clamp(p.stereoWidth, 0.0f, 2.0f);
+        const float width = safeClampF(p.stereoWidth, 0.0f, 2.0f, 1.0f);
 
         for (int i = 0; i < numSamples; ++i) {
-            float l = left[i];
-            float r = stereo ? right[i] : l;
+            float l = sanitizeSample(left[i]);
+            float r = stereo ? sanitizeSample(right[i]) : l;
 
             // 1. Analog Drive
             if (driveAmt > 0.001f) {
@@ -283,27 +287,27 @@ public:
         if (xml == nullptr || !xml->hasTagName("PostFxRack"))
             return p;
         p.enabled = xml->getBoolAttribute("enabled", false);
-        p.drive = static_cast<float>(std::clamp(xml->getDoubleAttribute("drive", 0.0), 0.0, 1.0));
-        p.eqLowDb = static_cast<float>(std::clamp(xml->getDoubleAttribute("eqLowDb", 0.0), -12.0, 12.0));
-        p.eqMidDb = static_cast<float>(std::clamp(xml->getDoubleAttribute("eqMidDb", 0.0), -12.0, 12.0));
-        p.eqMidHz = static_cast<float>(std::clamp(xml->getDoubleAttribute("eqMidHz", 1000.0), 250.0, 4000.0));
-        p.eqHighDb = static_cast<float>(std::clamp(xml->getDoubleAttribute("eqHighDb", 0.0), -12.0, 12.0));
+        p.drive = static_cast<float>(safeClampD(xml->getDoubleAttribute("drive", 0.0), 0.0, 1.0, 0.0));
+        p.eqLowDb = static_cast<float>(safeClampD(xml->getDoubleAttribute("eqLowDb", 0.0), -12.0, 12.0, 0.0));
+        p.eqMidDb = static_cast<float>(safeClampD(xml->getDoubleAttribute("eqMidDb", 0.0), -12.0, 12.0, 0.0));
+        p.eqMidHz = static_cast<float>(safeClampD(xml->getDoubleAttribute("eqMidHz", 1000.0), 250.0, 4000.0, 1000.0));
+        p.eqHighDb = static_cast<float>(safeClampD(xml->getDoubleAttribute("eqHighDb", 0.0), -12.0, 12.0, 0.0));
         p.chorusOn = xml->getBoolAttribute("chorusOn", false);
-        p.chorusRateHz = static_cast<float>(std::clamp(xml->getDoubleAttribute("chorusRateHz", 0.65), 0.1, 5.0));
-        p.chorusDepth = static_cast<float>(std::clamp(xml->getDoubleAttribute("chorusDepth", 0.35), 0.0, 1.0));
-        p.chorusMix = static_cast<float>(std::clamp(xml->getDoubleAttribute("chorusMix", 0.30), 0.0, 1.0));
+        p.chorusRateHz = static_cast<float>(safeClampD(xml->getDoubleAttribute("chorusRateHz", 0.65), 0.1, 5.0, 0.65));
+        p.chorusDepth = static_cast<float>(safeClampD(xml->getDoubleAttribute("chorusDepth", 0.35), 0.0, 1.0, 0.35));
+        p.chorusMix = static_cast<float>(safeClampD(xml->getDoubleAttribute("chorusMix", 0.30), 0.0, 1.0, 0.30));
         p.delayOn = xml->getBoolAttribute("delayOn", false);
         p.delaySync = xml->getBoolAttribute("delaySync", true);
-        p.delayMs = static_cast<float>(std::clamp(xml->getDoubleAttribute("delayMs", 375.0), 20.0, 1200.0));
+        p.delayMs = static_cast<float>(safeClampD(xml->getDoubleAttribute("delayMs", 375.0), 20.0, 1200.0, 375.0));
         p.delayDiv = std::clamp(xml->getIntAttribute("delayDiv", 3), 0, 5);
-        p.delayFeedback = static_cast<float>(std::clamp(xml->getDoubleAttribute("delayFeedback", 0.35), 0.0, 0.88));
-        p.delayDamp = static_cast<float>(std::clamp(xml->getDoubleAttribute("delayDamp", 0.45), 0.0, 1.0));
-        p.delayMix = static_cast<float>(std::clamp(xml->getDoubleAttribute("delayMix", 0.25), 0.0, 1.0));
+        p.delayFeedback = static_cast<float>(safeClampD(xml->getDoubleAttribute("delayFeedback", 0.35), 0.0, 0.88, 0.35));
+        p.delayDamp = static_cast<float>(safeClampD(xml->getDoubleAttribute("delayDamp", 0.45), 0.0, 1.0, 0.45));
+        p.delayMix = static_cast<float>(safeClampD(xml->getDoubleAttribute("delayMix", 0.25), 0.0, 1.0, 0.25));
         p.reverbOn = xml->getBoolAttribute("reverbOn", false);
-        p.reverbSize = static_cast<float>(std::clamp(xml->getDoubleAttribute("reverbSize", 0.62), 0.1, 0.95));
-        p.reverbDamp = static_cast<float>(std::clamp(xml->getDoubleAttribute("reverbDamp", 0.45), 0.0, 1.0));
-        p.reverbMix = static_cast<float>(std::clamp(xml->getDoubleAttribute("reverbMix", 0.22), 0.0, 1.0));
-        p.stereoWidth = static_cast<float>(std::clamp(xml->getDoubleAttribute("stereoWidth", 1.0), 0.0, 2.0));
+        p.reverbSize = static_cast<float>(safeClampD(xml->getDoubleAttribute("reverbSize", 0.62), 0.1, 0.95, 0.62));
+        p.reverbDamp = static_cast<float>(safeClampD(xml->getDoubleAttribute("reverbDamp", 0.45), 0.0, 1.0, 0.45));
+        p.reverbMix = static_cast<float>(safeClampD(xml->getDoubleAttribute("reverbMix", 0.22), 0.0, 1.0, 0.22));
+        p.stereoWidth = static_cast<float>(safeClampD(xml->getDoubleAttribute("stereoWidth", 1.0), 0.0, 2.0, 1.0));
         return p;
     }
 
@@ -318,8 +322,10 @@ private:
         float process(float x) noexcept
         {
             const float y = b0 * x + z1;
-            z1 = b1 * x - a1 * y + z2;
-            z2 = b2 * x - a2 * y;
+            const float nz1 = b1 * x - a1 * y + z2;
+            const float nz2 = b2 * x - a2 * y;
+            z1 = (std::abs(nz1) < 1e-20f) ? 0.0f : nz1;
+            z2 = (std::abs(nz2) < 1e-20f) ? 0.0f : nz2;
             return y;
         }
 
@@ -380,30 +386,45 @@ private:
         return buf[static_cast<size_t>(i0)] + frac * (buf[static_cast<size_t>(i1)] - buf[static_cast<size_t>(i0)]);
     }
 
+    static float sanitizeSample(float x) noexcept
+    {
+        return std::isfinite(x) ? std::clamp(x, -1.0e6f, 1.0e6f) : 0.0f;
+    }
+
+    static float safeClampF(float v, float lo, float hi, float def) noexcept
+    {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : def;
+    }
+
+    static double safeClampD(double v, double lo, double hi, double def) noexcept
+    {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : def;
+    }
+
     static float computeDelaySeconds(const Params &p, double bpm) noexcept
     {
         if (!p.delaySync)
-            return std::clamp(p.delayMs, 20.0f, 1500.0f) * 0.001f;
+            return safeClampF(p.delayMs, 20.0f, 1500.0f, 375.0f) * 0.001f;
         static constexpr double kBeats[6] = {0.25, 0.5, 0.75, 1.0, 1.5, 2.0};
-        const double beatSec = 60.0 / std::clamp(bpm, 30.0, 300.0);
+        const double beatSec = 60.0 / safeClampD(bpm, 30.0, 300.0, 120.0);
         return static_cast<float>(std::clamp(beatSec * kBeats[std::clamp(p.delayDiv, 0, 5)], 0.02, 1.9));
     }
 
-    void updateEqCoeffs(const Params &p) noexcept
+    void updateEqCoeffs(float eqLowDb, float eqMidDb, float eqMidHz, float eqHighDb) noexcept
     {
-        if (std::abs(p.eqLowDb - cachedLow_) > 0.01f) {
-            cachedLow_ = p.eqLowDb;
+        if (std::abs(eqLowDb - cachedLow_) > 0.01f) {
+            cachedLow_ = eqLowDb;
             eqL_[0].setLowShelf(sr_, 120.0, cachedLow_);
             eqR_[0].setLowShelf(sr_, 120.0, cachedLow_);
         }
-        if (std::abs(p.eqMidDb - cachedMid_) > 0.01f || std::abs(p.eqMidHz - cachedMidHz_) > 1.0f) {
-            cachedMid_ = p.eqMidDb;
-            cachedMidHz_ = p.eqMidHz;
+        if (std::abs(eqMidDb - cachedMid_) > 0.01f || std::abs(eqMidHz - cachedMidHz_) > 1.0f) {
+            cachedMid_ = eqMidDb;
+            cachedMidHz_ = eqMidHz;
             eqL_[1].setPeak(sr_, cachedMidHz_, cachedMid_, 1.0);
             eqR_[1].setPeak(sr_, cachedMidHz_, cachedMid_, 1.0);
         }
-        if (std::abs(p.eqHighDb - cachedHigh_) > 0.01f) {
-            cachedHigh_ = p.eqHighDb;
+        if (std::abs(eqHighDb - cachedHigh_) > 0.01f) {
+            cachedHigh_ = eqHighDb;
             eqL_[2].setHighShelf(sr_, 6500.0, cachedHigh_);
             eqR_[2].setHighShelf(sr_, 6500.0, cachedHigh_);
         }

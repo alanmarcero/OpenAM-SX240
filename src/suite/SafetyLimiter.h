@@ -30,7 +30,7 @@ public:
 
     void prepare(double sampleRate) noexcept
     {
-        sr_ = std::max(8000.0, sampleRate);
+        sr_ = std::isfinite(sampleRate) ? std::max(8000.0, sampleRate) : 48000.0;
         attackCoeff_ = static_cast<float>(std::exp(-1.0 / std::max(1.0, sr_ * 0.0005)));
         releaseCoeff_ = static_cast<float>(std::exp(-1.0 / std::max(1.0, sr_ * 0.065)));
         gainSmoothCoeff_ = static_cast<float>(std::exp(-1.0 / std::max(1.0, sr_ * 0.004)));
@@ -44,6 +44,7 @@ public:
         peakRing_.fill(0.0f);
         ringPos_ = 0;
         envGain_ = 1.0f;
+        prevMode_ = Mode::Off;
         masterGainSmooth_ = targetMasterGain();
         grDb_.store(0.0f, std::memory_order_relaxed);
         peakL_.store(0.0f, std::memory_order_relaxed);
@@ -51,18 +52,36 @@ public:
         clipHold_.store(false, std::memory_order_relaxed);
     }
 
-    void setMode(Mode m) noexcept { mode_.store(static_cast<int>(m), std::memory_order_relaxed); }
+    static constexpr Mode effectiveMode(int rawMode, bool zeroLatency) noexcept
+    {
+        const int clamped = (rawMode < 0) ? 0 : ((rawMode > 3) ? 3 : rawMode);
+        if (zeroLatency && clamped == static_cast<int>(Mode::Lookahead))
+            return Mode::Brickwall;
+        return static_cast<Mode>(clamped);
+    }
+
+    static constexpr int latencyForMode(Mode m) noexcept
+    {
+        return (m == Mode::Lookahead) ? kLookaheadSamples : 0;
+    }
+
+    void setMode(Mode m) noexcept
+    {
+        mode_.store(std::clamp(static_cast<int>(m), 0, 3), std::memory_order_relaxed);
+    }
     Mode mode() const noexcept { return static_cast<Mode>(mode_.load(std::memory_order_relaxed)); }
 
     void setMasterVolumeDb(float db) noexcept
     {
-        masterDb_.store(std::clamp(db, -60.0f, 12.0f), std::memory_order_relaxed);
+        const float safe = std::isfinite(db) ? std::clamp(db, -60.0f, 12.0f) : 0.0f;
+        masterDb_.store(safe, std::memory_order_relaxed);
     }
     float masterVolumeDb() const noexcept { return masterDb_.load(std::memory_order_relaxed); }
 
     void setCeilingDb(float db) noexcept
     {
-        ceilingDb_.store(std::clamp(db, -12.0f, 0.0f), std::memory_order_relaxed);
+        const float safe = std::isfinite(db) ? std::clamp(db, -12.0f, 0.0f) : -0.3f;
+        ceilingDb_.store(safe, std::memory_order_relaxed);
     }
     float ceilingDb() const noexcept { return ceilingDb_.load(std::memory_order_relaxed); }
 
@@ -87,6 +106,14 @@ public:
 
         const bool stereo = (right != left);
         const Mode activeMode = mode();
+        if (activeMode == Mode::Lookahead && prevMode_ != Mode::Lookahead) {
+            ringL_.fill(0.0f);
+            ringR_.fill(0.0f);
+            peakRing_.fill(0.0f);
+            ringPos_ = 0;
+            envGain_ = 1.0f;
+        }
+        prevMode_ = activeMode;
         const float targetGain = targetMasterGain();
         const float ceilingLin = std::pow(10.0f, ceilingDb_.load(std::memory_order_relaxed) * 0.05f);
         const float invCeiling = 1.0f / std::max(0.05f, ceilingLin);
@@ -186,6 +213,7 @@ private:
     std::array<float, kRingSize> ringR_{};
     std::array<float, kRingSize> peakRing_{};
     int ringPos_ = 0;
+    Mode prevMode_ = Mode::Off;
 
     std::atomic<int> mode_{static_cast<int>(Mode::SoftClip)};
     std::atomic<float> masterDb_{0.0f};
