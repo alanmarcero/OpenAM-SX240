@@ -46,6 +46,8 @@ Cpu8051::Cpu8051() {
 void Cpu8051::loadRom(const uint8_t* data, size_t size) {
     rom_.fill(0xFF);
     romSize_ = std::min(size, rom_.size());
+    romPow2_ = (romSize_ > 0) && ((romSize_ & (romSize_ - 1)) == 0);
+    romMask_ = romPow2_ ? uint16_t(romSize_ - 1) : 0u;
     if (data && romSize_ > 0) {
         std::memcpy(rom_.data(), data, romSize_);
     }
@@ -88,12 +90,8 @@ void Cpu8051::reset() {
 }
 
 uint8_t Cpu8051::fetchCode(uint16_t addr) const {
-    if (romSize_ == 0) return 0x00;
-    // Mirror power-of-two EPROM sizes cleanly (e.g., 8KB 2764 or 16KB 27128)
-    if ((romSize_ & (romSize_ - 1)) == 0) {
-        return rom_[addr & (romSize_ - 1)];
-    }
-    return addr < romSize_ ? rom_[addr] : 0xFF;
+    if (romPow2_) return rom_[addr & romMask_];
+    return addr < romSize_ ? rom_[addr] : (romSize_ == 0 ? 0x00 : 0xFF);
 }
 
 uint8_t Cpu8051::fetch8() {
@@ -431,18 +429,28 @@ void Cpu8051::onTimer1Overflow() {
 
 void Cpu8051::tickPeripherals(int cycles) {
     totalCycles_ += uint64_t(cycles);
+    // Level-triggered INT0/INT1 pins are constant across a single instruction's cycles
+    if (!(tcon_ & 0x01)) {
+        if (!int0Pin_) tcon_ |= 0x02;
+        else tcon_ &= ~0x02;
+    }
+    if (!(tcon_ & 0x04)) {
+        if (!int1Pin_) tcon_ |= 0x08;
+        else tcon_ &= ~0x08;
+    }
+    const bool t0Run = ((tcon_ & 0x10) != 0) && ((tmod_ & 0x04) == 0);
+    const bool t1Run = ((tcon_ & 0x40) != 0) && ((tmod_ & 0x40) == 0);
+    if (!t0Run && !t1Run) return;
+    const bool t0Fast = !t0Run || (((tmod_ & 0x03) != 0) && (int(tl0_) + cycles < 256));
+    const bool t1Fast = !t1Run || ((((tmod_ >> 4) & 0x03) != 0) && (int(tl1_) + cycles < 256));
+    if (t0Fast && t1Fast) {
+        if (t0Run) tl0_ = uint8_t(tl0_ + cycles);
+        if (t1Run && ((tmod_ >> 4) & 0x03) != 3) tl1_ = uint8_t(tl1_ + cycles);
+        return;
+    }
     for (int i = 0; i < cycles; ++i) {
-        // Level-triggered INT0/INT1 handling
-        if (!(tcon_ & 0x01)) {
-            if (!int0Pin_) tcon_ |= 0x02;
-            else tcon_ &= ~0x02;
-        }
-        if (!(tcon_ & 0x04)) {
-            if (!int1Pin_) tcon_ |= 0x08;
-            else tcon_ &= ~0x08;
-        }
-        tickTimer0();
-        tickTimer1();
+        if (t0Run) tickTimer0();
+        if (t1Run) tickTimer1();
     }
 }
 
@@ -453,6 +461,12 @@ bool Cpu8051::checkInterrupts() {
     }
     if (!(ie_ & 0x80)) return false; // EA == 0
     if (irqInService_ & 0x02) return false; // High priority ISR already active
+
+    const uint8_t pend = static_cast<uint8_t>(
+        ((tcon_ & 0x02) >> 1) | ((tcon_ & 0x20) >> 4) |
+        ((tcon_ & 0x08) >> 1) | ((tcon_ & 0x80) >> 4) |
+        ((scon_ & 0x03) ? 0x10 : 0));
+    if ((pend & ie_) == 0) return false;
 
     // Pending flags in exact 8051 polling order: IE0, TF0, IE1, TF1, RI|TI
     struct IrqSrc {

@@ -36,8 +36,11 @@ public:
     void reset() {
         clearAudioState();
         wetMix_ = 0.0;
-        slowPhase_ = 0.0;
-        fastPhase_ = 0.0;
+        slowC_ = 1.0;
+        slowS_ = 0.0;
+        fastC_ = 1.0;
+        fastS_ = 0.0;
+        lfoNormCtr_ = 0;
     }
 
     void clearAudioState() {
@@ -67,11 +70,18 @@ public:
         wetMix_ += (targetMix - wetMix_) * mixAlpha_;
 
         // Free-running dual 3-phase CD4049 RC ring LFOs (exact ST-17 rates: 0.66 Hz & 6.60 Hz)
-        constexpr double kTwoPi = 6.28318530717958647692;
-        slowPhase_ += slowInc_;
-        if (slowPhase_ >= kTwoPi) slowPhase_ -= kTwoPi;
-        fastPhase_ += fastInc_;
-        if (fastPhase_ >= kTwoPi) fastPhase_ -= kTwoPi;
+        const double nextSlowS = slowS_ * slowCos_ + slowC_ * slowSin_;
+        const double nextSlowC = slowC_ * slowCos_ - slowS_ * slowSin_;
+        slowS_ = nextSlowS; slowC_ = nextSlowC;
+        const double nextFastS = fastS_ * fastCos_ + fastC_ * fastSin_;
+        const double nextFastC = fastC_ * fastCos_ - fastS_ * fastSin_;
+        fastS_ = nextFastS; fastC_ = nextFastC;
+        if ((++lfoNormCtr_ & 255u) == 0u) {
+            const double rs = 1.5 - 0.5 * (slowS_ * slowS_ + slowC_ * slowC_);
+            slowS_ *= rs; slowC_ *= rs;
+            const double rf = 1.5 - 0.5 * (fastS_ * fastS_ + fastC_ * fastC_);
+            fastS_ *= rf; fastC_ *= rf;
+        }
 
         if (wetMix_ < 1e-5 && !enabled) {
             // Flush any stale BBD bucket contents once while bypassed so re-engaging
@@ -93,22 +103,22 @@ public:
         //   V_comp = V_in * (V_ref / V_rect_out) -> steady state |V_comp| = sqrt(V_ref * |V_in|)
         double compGain = std::clamp(kVref / std::max(kIdleFloor, compRectEnv_), 0.30, 2.5);
         double compRaw = preEmph * compGain;
-        double compSig = std::tanh(compRaw * 0.55) * (1.0 / 0.55);
+        double compSig = fastTanh(compRaw * 0.55) * (1.0 / 0.55);
 
         double absComp = std::abs(compSig);
         compRectEnv_ += (absComp - compRectEnv_) * rectAlpha_;
 
-        // ==================== 2. 3-PHASE CD4049 LFOs (TRIG-OPTIMIZED) ====================
+        // ==================== 2. 3-PHASE CD4049 LFOs (QUADRATURE PHASOR) ====================
         constexpr double kSin120 = 0.86602540378443864676;
-        double sS0 = std::sin(slowPhase_);
-        double cS0 = std::cos(slowPhase_);
+        const double sS0 = slowS_;
+        const double cS0 = slowC_;
         double sSlow[3] = {
             sS0,
             -0.5 * sS0 + kSin120 * cS0,
             -0.5 * sS0 - kSin120 * cS0
         };
-        double sF0 = std::sin(fastPhase_);
-        double cF0 = std::cos(fastPhase_);
+        const double sF0 = fastS_;
+        const double cF0 = fastC_;
         double sFast[3] = {
             sF0,
             -0.5 * sF0 + kSin120 * cF0,
@@ -119,12 +129,15 @@ public:
         // Symmetric spread around center Line B ensures balanced stereo matrix (L=A+B, R=B+C)
         constexpr double kVcoTrim[3] = { 0.990, 1.000, 1.010 };
         double clkIncSub[3];
+        double invClkIncSub[3];
+        const double invOsSr = 1.0 / osSampleRate_;
         for (int i = 0; i < 3; ++i) {
             double s = sSlow[i];
             double slowWave = s - 0.08 * (3.0 * s - 4.0 * s * s * s);
             double clkHz = (63500.0 * kVcoTrim[i]) * (1.0 + 0.27 * slowWave + 0.065 * sFast[i]);
             clkHz = std::clamp(clkHz, 42000.0, 96000.0);
-            clkIncSub[i] = clkHz / osSampleRate_;
+            clkIncSub[i] = clkHz * invOsSr;
+            invClkIncSub[i] = 1.0 / clkIncSub[i];
         }
 
         // ==================== 3. 2x OVERSAMPLED SALLEN-KEY + 3x 256-STAGE MN3009 ====================
@@ -153,9 +166,10 @@ public:
                     double tCursor = 0.0;
                     double acc = 0.0;
                     double curVal = b.curOut;
+                    const double invInc = invClkIncSub[i];
                     while (nextPhase >= 1.0) {
                         nextPhase -= 1.0;
-                        double tEdge = std::clamp(1.0 - nextPhase / inc, tCursor, 1.0);
+                        double tEdge = std::clamp(1.0 - nextPhase * invInc, tCursor, 1.0);
                         acc += curVal * (tEdge - tCursor);
                         tCursor = tEdge;
 
@@ -217,6 +231,15 @@ public:
     }
 
 private:
+    static inline double fastTanh(double x) noexcept {
+        if (std::abs(x) <= 2.2) {
+            const double x2 = x * x;
+            return x * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)))
+                     / (135135.0 + x2 * (62370.0 + x2 * (3150.0 + 28.0 * x2)));
+        }
+        return std::tanh(x);
+    }
+
     static constexpr double kVref = 0.25;       // NE571 internal 0 dB reference
     static constexpr double kIdleFloor = 0.10;  // NE571 Pin 5 DC-bias idle floor (max 2.5x idle gain)
 
@@ -272,8 +295,10 @@ private:
         postLpR_.setCutoff(std::min(12500.0, sampleRate_ * 0.43), sampleRate_);
 
         constexpr double kTwoPi = 6.28318530717958647692;
-        slowInc_ = kTwoPi * 0.66 / sampleRate_;
-        fastInc_ = kTwoPi * 6.60 / sampleRate_;
+        const double slowInc = kTwoPi * 0.66 / sampleRate_;
+        const double fastInc = kTwoPi * 6.60 / sampleRate_;
+        slowCos_ = std::cos(slowInc); slowSin_ = std::sin(slowInc);
+        fastCos_ = std::cos(fastInc); fastSin_ = std::sin(fastInc);
         mixAlpha_ = 1.0 - std::exp(-1.0 / (0.008 * sampleRate_));
 
         emphAlpha_   = 1.0 - std::exp(-kTwoPi * 2800.0 / sampleRate_);
@@ -290,7 +315,8 @@ private:
     ThreePoleButterworth postLpL_;
     ThreePoleButterworth postLpR_;
 
-    double slowInc_ = 0.0, fastInc_ = 0.0, mixAlpha_ = 0.002;
+    double slowCos_ = 1.0, slowSin_ = 0.0, fastCos_ = 1.0, fastSin_ = 0.0;
+    double mixAlpha_ = 0.002;
     double emphAlpha_ = 0.3, deEmphAlpha_ = 0.18;
     double rectAlpha_ = 0.002;
     double preEmphState_ = 0.0;
@@ -299,8 +325,9 @@ private:
     double lastCompSample_ = 0.0;
     double lastBbdIn_ = 0.0;
     double wetMix_ = 0.0;
-    double slowPhase_ = 0.0;
-    double fastPhase_ = 0.0;
+    double slowC_ = 1.0, slowS_ = 0.0;
+    double fastC_ = 1.0, fastS_ = 0.0;
+    unsigned int lfoNormCtr_ = 0;
     bool audioDirty_ = false;
 };
 

@@ -227,6 +227,8 @@ private:
     uint8_t rxShiftByte_ = 0;
 
     uint64_t totalCycles_ = 0;
+    uint16_t romMask_ = 0;
+    bool romPow2_ = false;
     Bus bus_{};
 
     // Helpers
