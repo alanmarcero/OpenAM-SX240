@@ -67,6 +67,10 @@ public:
             apL_[static_cast<size_t>(i)].assign(static_cast<size_t>(lenL), 0.0f);
             apR_[static_cast<size_t>(i)].assign(static_cast<size_t>(lenR), 0.0f);
         }
+        cachedLow_ = 999.0f;
+        cachedMid_ = 999.0f;
+        cachedMidHz_ = -1.0f;
+        cachedHigh_ = 999.0f;
         reset();
     }
 
@@ -121,12 +125,20 @@ public:
         const int delaySamplesL = std::clamp(static_cast<int>(std::round(delayTimeSec * sr_)), 1, maxD);
         const int delaySamplesR = std::clamp(static_cast<int>(std::round(delayTimeSec * sr_ * 0.75)), 1, maxD);
         const float delayFb = std::clamp(p.delayFeedback, 0.0f, 0.88f);
-        const float delayDamp = std::clamp(p.delayDamp, 0.0f, 0.92f);
+        const float delayDampBase = std::clamp(p.delayDamp, 0.0f, 0.92f);
         const float delayMix = std::clamp(p.delayMix, 0.0f, 1.0f);
+        const bool delayActive = p.delayOn && delayMix > 0.001f;
+        const float delayDamp = (delayActive && delayDampBase > 0.0f)
+                                    ? static_cast<float>(std::pow(static_cast<double>(delayDampBase), 44100.0 / sr_))
+                                    : 0.0f;
 
         const float revFb = 0.70f + 0.25f * std::clamp(p.reverbSize, 0.0f, 1.0f);
-        const float revDamp = std::clamp(p.reverbDamp, 0.0f, 0.92f);
+        const float revDampBase = std::clamp(p.reverbDamp, 0.0f, 0.92f);
         const float revMix = std::clamp(p.reverbMix, 0.0f, 1.0f);
+        const bool revActive = p.reverbOn && revMix > 0.001f;
+        const float revDamp = (revActive && revDampBase > 0.0f)
+                                  ? static_cast<float>(std::pow(static_cast<double>(revDampBase), 44100.0 / sr_))
+                                  : 0.0f;
         const float width = std::clamp(p.stereoWidth, 0.0f, 2.0f);
 
         for (int i = 0; i < numSamples; ++i) {
@@ -165,7 +177,7 @@ public:
             }
 
             // 4. Tempo-Synced Stereo Delay
-            if (p.delayOn && delayMix > 0.001f) {
+            if (delayActive) {
                 const int dSize = static_cast<int>(delayBufL_.size());
                 const int rPosL = (delayPos_ - delaySamplesL + dSize) % dSize;
                 const int rPosR = (delayPos_ - delaySamplesR + dSize) % dSize;
@@ -173,6 +185,8 @@ public:
                 const float tapR = delayBufR_[static_cast<size_t>(rPosR)];
                 delayLpL_ = tapL * (1.0f - delayDamp) + delayLpL_ * delayDamp;
                 delayLpR_ = tapR * (1.0f - delayDamp) + delayLpR_ * delayDamp;
+                if (std::abs(delayLpL_) < 1e-20f) delayLpL_ = 0.0f;
+                if (std::abs(delayLpR_) < 1e-20f) delayLpR_ = 0.0f;
                 delayBufL_[static_cast<size_t>(delayPos_)] = l + delayLpR_ * delayFb;
                 delayBufR_[static_cast<size_t>(delayPos_)] = r + delayLpL_ * delayFb;
                 delayPos_ = (delayPos_ + 1) % dSize;
@@ -181,7 +195,7 @@ public:
             }
 
             // 5. Algorithmic Stereo Reverb
-            if (p.reverbOn && revMix > 0.001f) {
+            if (revActive) {
                 const float inMono = (l + r) * 0.25f;
                 float outL = 0.0f;
                 float outR = 0.0f;
@@ -193,6 +207,8 @@ public:
                     const float yR = bR[static_cast<size_t>(combPosR_[ci])];
                     combLpL_[ci] = yL * (1.0f - revDamp) + combLpL_[ci] * revDamp;
                     combLpR_[ci] = yR * (1.0f - revDamp) + combLpR_[ci] * revDamp;
+                    if (std::abs(combLpL_[ci]) < 1e-20f) combLpL_[ci] = 0.0f;
+                    if (std::abs(combLpR_[ci]) < 1e-20f) combLpR_[ci] = 0.0f;
                     bL[static_cast<size_t>(combPosL_[ci])] = inMono + combLpL_[ci] * revFb;
                     bR[static_cast<size_t>(combPosR_[ci])] = inMono + combLpR_[ci] * revFb;
                     combPosL_[ci] = (combPosL_[ci] + 1) % static_cast<int>(bL.size());
@@ -206,10 +222,12 @@ public:
                     auto &aR = apR_[ai];
                     const float bufOutL = aL[static_cast<size_t>(apPosL_[ai])];
                     const float bufOutR = aR[static_cast<size_t>(apPosR_[ai])];
-                    aL[static_cast<size_t>(apPosL_[ai])] = outL + bufOutL * 0.5f;
-                    aR[static_cast<size_t>(apPosR_[ai])] = outR + bufOutR * 0.5f;
-                    outL = bufOutL - outL * 0.5f;
-                    outR = bufOutR - outR * 0.5f;
+                    const float vnL = outL + bufOutL * 0.5f;
+                    const float vnR = outR + bufOutR * 0.5f;
+                    aL[static_cast<size_t>(apPosL_[ai])] = (std::abs(vnL) < 1e-20f) ? 0.0f : vnL;
+                    aR[static_cast<size_t>(apPosR_[ai])] = (std::abs(vnR) < 1e-20f) ? 0.0f : vnR;
+                    outL = bufOutL - vnL * 0.5f;
+                    outR = bufOutR - vnR * 0.5f;
                     apPosL_[ai] = (apPosL_[ai] + 1) % static_cast<int>(aL.size());
                     apPosR_[ai] = (apPosR_[ai] + 1) % static_cast<int>(aR.size());
                 }
@@ -355,9 +373,10 @@ private:
         const int sz = static_cast<int>(buf.size());
         float pos = static_cast<float>(writePos) - delaySamp;
         while (pos < 0.0f) pos += static_cast<float>(sz);
-        const int i0 = static_cast<int>(pos) % sz;
-        const int i1 = (i0 + 1) % sz;
-        const float frac = pos - std::floor(pos);
+        const int pi = static_cast<int>(pos);
+        const int i0 = pi % sz;
+        const int i1 = (i0 + 1 < sz) ? (i0 + 1) : 0;
+        const float frac = pos - static_cast<float>(pi);
         return buf[static_cast<size_t>(i0)] + frac * (buf[static_cast<size_t>(i1)] - buf[static_cast<size_t>(i0)]);
     }
 

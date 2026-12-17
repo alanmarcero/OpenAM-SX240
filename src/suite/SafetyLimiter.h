@@ -89,6 +89,8 @@ public:
         const Mode activeMode = mode();
         const float targetGain = targetMasterGain();
         const float ceilingLin = std::pow(10.0f, ceilingDb_.load(std::memory_order_relaxed) * 0.05f);
+        const float invCeiling = 1.0f / std::max(0.05f, ceilingLin);
+        const float softLinearThresh = 1e-5f * ceilingLin;
 
         float maxGr = 1.0f;
         float blkPeakL = 0.0f;
@@ -102,13 +104,14 @@ public:
 
             float g = 1.0f;
             if (activeMode == Mode::SoftClip) {
-                const float invC = 1.0f / std::max(0.05f, ceilingLin);
                 const float inPeak = std::max(std::abs(l), std::abs(r));
-                l = ceilingLin * std::tanh(l * invC);
-                r = stereo ? (ceilingLin * std::tanh(r * invC)) : l;
-                const float outPeak = std::max(std::abs(l), std::abs(r));
-                if (inPeak > 1e-6f)
-                    g = std::min(1.0f, outPeak / inPeak);
+                if (inPeak > softLinearThresh) {
+                    l = ceilingLin * std::tanh(l * invCeiling);
+                    r = stereo ? (ceilingLin * std::tanh(r * invCeiling)) : l;
+                    const float outPeak = std::max(std::abs(l), std::abs(r));
+                    if (inPeak > 1e-6f)
+                        g = std::min(1.0f, outPeak / inPeak);
+                }
             } else if (activeMode == Mode::Brickwall) {
                 const float peak = std::max(std::abs(l), std::abs(r));
                 const float desired = (peak > ceilingLin && peak > 1e-6f) ? (ceilingLin / peak) : 1.0f;
@@ -124,7 +127,7 @@ public:
                 peakRing_[static_cast<size_t>(ringPos_)] = std::max(std::abs(l), std::abs(r));
 
                 float winPeak = 0.0f;
-                for (int k = 0; k < kLookaheadSamples; ++k) {
+                for (int k = 0; k <= kLookaheadSamples; ++k) {
                     const int idx = (ringPos_ - k) & kRingMask;
                     winPeak = std::max(winPeak, peakRing_[static_cast<size_t>(idx)]);
                 }
