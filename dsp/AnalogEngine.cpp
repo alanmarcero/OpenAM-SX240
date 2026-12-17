@@ -603,8 +603,6 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
         ensemble_.process(ensSendIn, true, ensL, ensR);
     } else {
         ensemble_.process(0.0, false, ensL, ensR);
-        ensL = 0.0;
-        ensR = 0.0;
     }
 
     // Master analog NJM4558 (+/- 15V rail) output stage + DC blocking:

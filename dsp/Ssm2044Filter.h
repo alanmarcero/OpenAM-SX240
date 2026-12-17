@@ -63,7 +63,7 @@ public:
         // d1..d4 are stored independently of step size g!):
         if (fc <= 7000.0) {
             double x = fc * invOs2Pi_;
-            double g = fastTanSmall(x);
+            double g = (x < 0.35) ? fastTanSmall(x) : std::tan(x);
             double y0 = stepSubSample(0.5 * (prev + compInput), g, kEff);
             double y1 = stepSubSample(compInput,                g, kEff);
             return 0.5 * (y0 + y1);
