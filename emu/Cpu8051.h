@@ -10,6 +10,9 @@ namespace sx240 {
 // Clocked in machine cycles (1 Mcycle = 12 oscillator clocks = 1.0 us @ 12 MHz).
 class Cpu8051 {
 public:
+    static constexpr int kRxFifoSize = 16384; // Handles full 7008 B factpres.syx + 8726 B factseq.syx
+    static constexpr int kRxFifoMask = kRxFifoSize - 1;
+
     struct Bus {
         std::function<uint8_t(uint16_t addr)> readXram;
         std::function<void(uint16_t addr, uint8_t val)> writeXram;
@@ -40,7 +43,7 @@ public:
     void feedUartRx(uint8_t byte);
 
     // Deliver a byte that has already been baud-timed by a connected transmitter (e.g. Master TXD -> Slave RXD).
-    // Latches directly into SBUF/RI if RI==0, else queues in FIFO to deliver as soon as RI clears.
+    // Latches directly into SBUF/RI if RI==0, else queues in FIFO to deliver as soon as RI clears (discarded if REN==0).
     void deliverUartRxTimed(uint8_t byte);
 
     // Inspection / debugging
@@ -85,7 +88,7 @@ public:
         int32_t txDivCounter = 0;
         int32_t txBitsLeft = 0;
         uint8_t txShiftByte = 0;
-        std::array<uint8_t, 1024> rxFifo{};
+        std::array<uint8_t, kRxFifoSize> rxFifo{};
         int32_t rxHead = 0, rxTail = 0;
         uint8_t rxImmediateMode = 0;
         uint8_t rxActive = 0;
@@ -217,8 +220,7 @@ private:
     int txBitsLeft_ = 0;
     uint8_t txShiftByte_ = 0;
 
-    static constexpr int kRxFifoMask = 1023;
-    std::array<uint8_t, 1024> rxFifo_{};
+    std::array<uint8_t, kRxFifoSize> rxFifo_{};
     int rxHead_ = 0, rxTail_ = 0;
     bool rxImmediateMode_ = false;
     bool rxActive_ = false;

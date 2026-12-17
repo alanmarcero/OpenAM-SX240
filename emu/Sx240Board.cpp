@@ -49,7 +49,18 @@ constexpr SegCharEntry kKnownChars[] = {
     {0xA0, 0x48, '('}, {0x14, 0x30, ')'}, {0x82, 0x44, '['}, {0x11, 0x21, ']'}
 };
 
-char decodePatchCharCode(uint8_t c) {
+// Master ROM 0x2C85 blank sequencer header: " BLANK  " (reversed) + 0x80 end marker.
+constexpr uint8_t kBlankSeqHeader[9] = { 0x40, 0x40, 0x14, 0x17, 0x0A, 0x15, 0x0B, 0x40, 0x80 };
+
+uint8_t patchChecksum(const uint8_t* slot) noexcept {
+    uint8_t sum = 0;
+    for (int i = 0; i < 69; ++i) {
+        sum = uint8_t(sum + slot[i]);
+    }
+    return sum;
+}
+
+char decodePatchCharCode(uint8_t c) noexcept {
     if (c <= 9) return char('0' + c);
     if (c >= 0x0A && c <= 0x23) return char('A' + (c - 0x0A));
     switch (c) {
@@ -81,8 +92,8 @@ void Sx240Board::initDefaultNvram() {
     // in case no factpres.syx is loaded yet.
     for (int p = 0; p < 48; ++p) {
         uint8_t* slot = &nvram_[0x0100 + p * 70];
-        // Name (stored right-to-left in bytes 0..7): "INIT    "
-        slot[0] = 0x7E; slot[1] = 0x7E; slot[2] = 0x7E; slot[3] = 0x7E;
+        // Name (stored right-to-left in bytes 0..7): "INIT    " (0x40 = Kawai VFD space)
+        slot[0] = 0x40; slot[1] = 0x40; slot[2] = 0x40; slot[3] = 0x40;
         slot[4] = 0x1D; // T
         slot[5] = 0x12; // I
         slot[6] = 0x17; // N
@@ -114,18 +125,28 @@ void Sx240Board::initDefaultNvram() {
         slot[0x21] = 0;    // VCF Bender
         slot[0x22] = 49;   // DCO2 Coarse (center = 49 = 0 semitones)
         slot[0x23] = 52;   // DCO2 Fine (center = 49, +3 detune)
-        slot[0x3B] = 0x01; // Poly-8
-        slot[0x3C] = 0x34; // Saw ON (bit 4), 8' range (bit 2), Pulse PW (bit 5)
-        slot[0x3F] = 0x61; // DCO2 ON (bit 6), Ensemble ON (bit 5), LFO Tri (bit 0)
+        slot[0x3B] = 0x03; // Poly-8 (bit 0 always 1, bit 1 = POLY-8)
+        slot[0x3C] = 0x54; // Pulse PW (bit 6), Saw ON (bit 4), 8' range (bit 2), LFO ON (bit 0 = 0)
+        slot[0x3F] = 0x62; // DCO2 ON (bit 6), Ensemble ON (bit 5), LFO Tri (bit 1)
         slot[0x40] = 0x00; // Sub OFF, Brass OFF
+        slot[69] = patchChecksum(slot);
     }
     // Copy patch 0 into active Upper (0x0000..0x0045) and Lower (0x0080..0x00C5) buffers
     std::memcpy(&nvram_[0x0000], &nvram_[0x0100], 70);
     std::memcpy(&nvram_[0x0080], &nvram_[0x0100], 70);
-    // Master Tune default = 49 (0x31 = center)
+    // Master Tune default = 49 (0x31 = exact 0-cent A=440 center)
     nvram_[0x00E3] = 0x31;
-    // Active Upper/Lower program indices = 0, Poly-8 mode
-    nvram_[0x0046] = 0x00;
+    // Single mode, Split 2-6 default (matches Master ROM 0x0AE2 cold reset)
+    nvram_[0x0046] = 0x01;
+    // Sequencer defaults: 4-beat time signature, internal tempo 50 (0x00 selects EXT CLOCK)
+    nvram_[0x0F60] = 0x01;
+    nvram_[0x0F61] = 0x32;
+    for (int s = 0; s < 8; ++s) {
+        std::memcpy(&nvram_[0x1000 + s * 0x200], kBlankSeqHeader, sizeof(kBlankSeqHeader));
+    }
+    std::memcpy(&nvram_[0x0E28], kBlankSeqHeader, 8);
+    nvram_[0x0E30] = 0x00;
+    ++patchNamesRev_;
 }
 
 void Sx240Board::wireBuses() {
@@ -140,7 +161,8 @@ void Sx240Board::wireBuses() {
             if (idx < 6) {
                 uint8_t v = panelSwitches_[idx];
                 // Merge timed momentary presses
-                for (const auto& tp : timedPresses_) {
+                for (size_t i = 0; i < timedPressCount_; ++i) {
+                    const auto& tp = timedPresses_[i];
                     if (tp.row == idx && tp.remainingUs > 0) {
                         v |= uint8_t(1u << tp.bit);
                     }
@@ -161,6 +183,9 @@ void Sx240Board::wireBuses() {
 
     masterBus.writeXram = [this](uint16_t addr, uint8_t val) {
         if (addr < 0x2000) {
+            if (addr >= 0x0100 && addr < 0x0E20 && nvram_[addr] != val) {
+                ++patchNamesRev_;
+            }
             nvram_[addr] = val;
             return;
         }
@@ -255,6 +280,9 @@ void Sx240Board::wireBuses() {
                                | (uint16_t((p3 >> 5) & 1) << 9);
                 shDac_[off] = dac10;
             } else if (off == 0x30) {
+                if ((latch2030_ & 0x01) != 0 && (val & 0x01) == 0) {
+                    ++inhStrobeCount_;
+                }
                 latch2030_ = val;
             } else if (off == 0x38) {
                 latch2038_ = val;
@@ -322,6 +350,16 @@ bool Sx240Board::loadRoms(const uint8_t* masterRom, size_t masterSize,
     return true;
 }
 
+bool Sx240Board::loadRomsWithSnapshot(const uint8_t* masterRom, size_t masterSize,
+                                      const uint8_t* slaveRom, size_t slaveSize,
+                                      const MachineSnapshot& snap) {
+    if (!masterRom || !slaveRom || masterSize < 4096 || slaveSize < 4096) return false;
+    master_.loadRom(masterRom, masterSize);
+    slave_.loadRom(slaveRom, slaveSize);
+    loadSnapshot(snap);
+    return true;
+}
+
 bool Sx240Board::loadRomFiles(const std::string& masterPath, const std::string& slavePath) {
     std::vector<uint8_t> m, s;
     if (!readEpromFile(masterPath, 16384, m)) return false;
@@ -332,6 +370,7 @@ bool Sx240Board::loadRomFiles(const std::string& masterPath, const std::string& 
 int Sx240Board::loadSysexToNvram(const uint8_t* data, size_t size) {
     if (!data || size < 8) return 0;
     int blocksLoaded = 0;
+    bool loadedPatch0 = false;
     size_t i = 0;
     while (i < size) {
         if (data[i] != 0xF0) { ++i; continue; }
@@ -357,6 +396,7 @@ int Sx240Board::loadSysexToNvram(const uint8_t* data, size_t size) {
 
             if (type == 0x06 && idx < 48 && payloadBytes >= 70) {
                 unpack(uint16_t(0x0100 + idx * 70), 70);
+                if (idx == 0) loadedPatch0 = true;
                 ++blocksLoaded;
             } else if (type == 0x07 && idx < 8 && payloadBytes >= 512) {
                 unpack(uint16_t(0x1000 + idx * 512), 512);
@@ -368,11 +408,14 @@ int Sx240Board::loadSysexToNvram(const uint8_t* data, size_t size) {
         }
         i = end + 1;
     }
-    if (blocksLoaded > 0) {
-        // Refresh active Upper/Lower buffers from Patch 0 and ensure valid tuning
+    if (loadedPatch0) {
+        // Refresh active Upper/Lower buffers only when Patch 0 was loaded
         std::memcpy(&nvram_[0x0000], &nvram_[0x0100], 70);
         std::memcpy(&nvram_[0x0080], &nvram_[0x0100], 70);
+    }
+    if (blocksLoaded > 0) {
         if (nvram_[0x00E3] > 99) nvram_[0x00E3] = 49;
+        ++patchNamesRev_;
     }
     return blocksLoaded;
 }
@@ -414,6 +457,7 @@ void Sx240Board::reset(bool coldReset) {
     latch2030_ = 0;
     latch2038_ = 0;
     gateLatch_ = 0;
+    inhStrobeCount_ = 0;
     panel_ = PanelHardwareState{};
     stage24_.fill(0); stage25_.fill(0); stage26_.fill(0); stage27_.fill(0);
     lastDispHighByte_ = 0;
@@ -425,7 +469,7 @@ void Sx240Board::reset(bool coldReset) {
     wheelT0_ = false;
     wheelT1_ = false;
     extClkPulseUs_ = 0;
-    timedPresses_.clear();
+    timedPressCount_ = 0;
     coldResetPin_ = coldReset;
 
     master_.reset();
@@ -440,8 +484,10 @@ void Sx240Board::reset(bool coldReset) {
         // Step past initial boot check (10 ms), then release coldResetPin_
         stepMicroseconds(10000);
         coldResetPin_ = false;
-        // Fast-forward past Tauntek's ~1.88 s power-on MIDI channel splash so unit boots ready to play!
-        stepMicroseconds(2100000);
+        // Fast-forward past Tauntek's ~1.88 s MIDI channel splash (or ~3.83 s RESET + splash on cold boot)
+        stepMicroseconds(coldReset ? 4200000 : 2100000);
+        // Boot fast-forward is complete; discard any power-on INH strobe from the skipped boot window
+        inhStrobeCount_ = 0;
     }
 }
 
@@ -481,13 +527,17 @@ void Sx240Board::stepMicroseconds(int microseconds) {
         if (sBudget > 0) slaveCycleDebt_ = slave_.runCycles(sBudget) - sBudget;
         else             slaveCycleDebt_ -= slice;
 
-        // Update timed momentary button presses
-        if (!timedPresses_.empty()) {
-            for (auto& tp : timedPresses_) tp.remainingUs -= slice;
-            timedPresses_.erase(
-                std::remove_if(timedPresses_.begin(), timedPresses_.end(),
-                               [](const TimedPress& tp) { return tp.remainingUs <= 0; }),
-                timedPresses_.end());
+        // Update timed momentary button presses (in-place compaction, zero allocation)
+        if (timedPressCount_ > 0) {
+            size_t writeIdx = 0;
+            for (size_t i = 0; i < timedPressCount_; ++i) {
+                timedPresses_[i].remainingUs -= slice;
+                if (timedPresses_[i].remainingUs > 0) {
+                    if (writeIdx != i) timedPresses_[writeIdx] = timedPresses_[i];
+                    ++writeIdx;
+                }
+            }
+            timedPressCount_ = writeIdx;
         }
 
         if (extClkPulseUs_ > 0) {
@@ -516,6 +566,11 @@ void Sx240Board::sendMidiMessage(const uint8_t* data, size_t len) {
     }
 }
 
+void Sx240Board::clearMidiHeldNotes(bool clearGateLatch) noexcept {
+    std::memset(&nvram_[0x0F20], 0, 16); // Lower/seq (0x0F20..0x0F27) + Upper (0x0F28..0x0F2F)
+    if (clearGateLatch) gateLatch_ = 0;
+}
+
 void Sx240Board::setPanelButton(int row, int bit, bool pressed) {
     if (row < 0 || row >= 6 || bit < 0 || bit >= 8) return;
     if (pressed) panelSwitches_[row] |= uint8_t(1u << bit);
@@ -524,7 +579,15 @@ void Sx240Board::setPanelButton(int row, int bit, bool pressed) {
 
 void Sx240Board::pressPanelButtonBriefly(int row, int bit, int holdMs) {
     if (row < 0 || row >= 6 || bit < 0 || bit >= 8) return;
-    timedPresses_.push_back({ row, bit, holdMs * 1000 });
+    const int durationUs = std::clamp(holdMs, 0, 1000000) * 1000;
+    for (size_t i = 0; i < timedPressCount_; ++i) {
+        if (timedPresses_[i].row == row && timedPresses_[i].bit == bit) {
+            timedPresses_[i].remainingUs = durationUs;
+            return;
+        }
+    }
+    if (durationUs <= 0 || timedPressCount_ >= timedPresses_.size()) return;
+    timedPresses_[timedPressCount_++] = { row, bit, durationUs };
 }
 
 void Sx240Board::setMemoryProtectRelease(bool writeEnabled) {
@@ -554,8 +617,9 @@ void Sx240Board::setPitchBendLever(float normalized) {
     pitchBendTarget8_ = uint8_t(std::clamp(v, 0, 255));
 }
 
-void Sx240Board::pulseExtClock() {
-    extClkPulseUs_ = 3000; // 3 ms pulse (cleanly passes Master INT0 2-sample debounce)
+void Sx240Board::pulseExtClock(int durationUs) {
+    // 3-cycle NOP glitch filter in 1 kHz INT0 ISR, dual-edge 24 PPQN; 2 ms cleanly toggles past > 300 BPM.
+    extClkPulseUs_ = std::max(1000, durationUs);
 }
 
 VoiceBoardState Sx240Board::getVoiceBoardState() const {
@@ -587,6 +651,7 @@ VoiceBoardState Sx240Board::getVoiceBoardState() const {
     st.latch2030 = latch2030_;
     st.latch2038 = latch2038_;
     st.gateLatch = gateLatch_;
+    st.inhStrobeCount = inhStrobeCount_;
     return st;
 }
 
@@ -594,6 +659,7 @@ void Sx240Board::setNvram(const uint8_t* data, size_t size) {
     if (!data) return;
     size_t n = std::min(size, nvram_.size());
     std::memcpy(nvram_.data(), data, n);
+    ++patchNamesRev_;
 }
 
 Sx240Board::MachineSnapshot Sx240Board::saveSnapshot() const {
@@ -628,10 +694,9 @@ void Sx240Board::loadSnapshot(const MachineSnapshot& s) {
     shDac_ = s.shDac;
     latch2030_ = s.latch2030;
     latch2038_ = s.latch2038;
-    gateLatch_ = 0; // Ensure no stuck gates on restore
     panelSwitches_.fill(0);
     keyMatrix_.fill(0);
-    timedPresses_.clear();
+    timedPressCount_ = 0;
     wheelQueue_ = 0;
     wheelPhase_ = 0;
     wheelT1_ = false;
@@ -653,12 +718,17 @@ void Sx240Board::loadSnapshot(const MachineSnapshot& s) {
     lastDispHighByte_ = s.lastDispHighByte;
     master_.loadState(s.master);
     slave_.loadState(s.slave);
+    clearMidiHeldNotes(true);
     if (isReady()) {
-        // Ask Master firmware to release any notes that happened to be held when state was saved
-        const uint8_t allNotesOff[3] = { 0xB0, 123, 0 };
-        sendMidiMessage(allNotesOff, 3);
+        // Prepend no-op CC 120=0: Tauntek 0x0A70 omits stock ROM's JNB 0x2E.7 guard, so CC 123's
+        // value byte (0) would otherwise re-execute the prior CC in XRAM 0x00F1 with value 0.
+        const uint8_t status = uint8_t(0xB0 | activeMidiChannel());
+        const uint8_t allNotesOff[6] = { status, 120, 0, status, 123, 0 };
+        sendMidiMessage(allNotesOff, sizeof(allNotesOff));
         stepMicroseconds(15000);
     }
+    inhStrobeCount_ = 0;
+    ++patchNamesRev_;
 }
 
 void Sx240Board::decodeVfdAsciiFixed(char* dst, size_t dstSize) const noexcept {
@@ -711,12 +781,53 @@ std::string Sx240Board::readNvramPatchName(int program0to47) const {
     return name;
 }
 
+void Sx240Board::readAllPatchNames(std::array<std::array<char, 9>, 48>& out) const noexcept {
+    for (size_t p = 0; p < 48; ++p) {
+        const uint8_t* slot = &nvram_[0x0100 + p * 70];
+        for (size_t pos = 0; pos < 8; ++pos) {
+            out[p][pos] = decodePatchCharCode(slot[7 - pos]);
+        }
+        out[p][8] = '\0';
+    }
+}
+
+void Sx240Board::syncActiveBuffersToSlave(bool upper, bool lower) noexcept {
+    const bool ready = isReady();
+    auto syncOne = [&](uint16_t base) {
+        nvram_[base + 69] = patchChecksum(&nvram_[base]);
+        if (!ready) return;
+        for (size_t k = 0; k < 70; ++k) {
+            slaveRam_[base + k] = uint8_t(nvram_[base + k] & 0x7F);
+        }
+    };
+    if (upper) syncOne(0x0000);
+    if (lower) syncOne(0x0080);
+}
+
+void Sx240Board::getActivePatchBuffers(uint8_t upper70[70], uint8_t lower70[70], uint8_t& modeByte) const noexcept {
+    if (upper70 != nullptr) std::memcpy(upper70, &nvram_[0x0000], 70);
+    if (lower70 != nullptr) std::memcpy(lower70, &nvram_[0x0080], 70);
+    modeByte = nvram_[0x0046];
+}
+
+void Sx240Board::setActivePatchBuffers(const uint8_t* upper70, const uint8_t* lower70,
+                                       uint8_t modeByte, bool applyMode) noexcept {
+    const bool hasUpper = (upper70 != nullptr);
+    const bool hasLower = (lower70 != nullptr);
+    if (hasUpper) std::memmove(&nvram_[0x0000], upper70, 70);
+    if (hasLower) std::memmove(&nvram_[0x0080], lower70, 70);
+    if (applyMode) nvram_[0x0046] = modeByte;
+    if (hasUpper || hasLower) syncActiveBuffersToSlave(hasUpper, hasLower);
+}
+
 void Sx240Board::copyUpperToLower() {
     std::memcpy(&nvram_[0x0080], &nvram_[0x0000], 70);
+    syncActiveBuffersToSlave(false, true);
 }
 
 void Sx240Board::copyLowerToUpper() {
     std::memcpy(&nvram_[0x0000], &nvram_[0x0080], 70);
+    syncActiveBuffersToSlave(true, false);
 }
 
 void Sx240Board::swapUpperLower() {
@@ -724,6 +835,7 @@ void Sx240Board::swapUpperLower() {
     std::memcpy(tmp.data(), &nvram_[0x0000], 70);
     std::memcpy(&nvram_[0x0000], &nvram_[0x0080], 70);
     std::memcpy(&nvram_[0x0080], tmp.data(), 70);
+    syncActiveBuffersToSlave(true, true);
 }
 
 } // namespace sx240

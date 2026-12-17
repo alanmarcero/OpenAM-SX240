@@ -31,9 +31,10 @@ struct VoiceBoardState {
     std::array<uint16_t, 48> shDac{};
 
     // Hardware digital control latches
-    uint8_t latch2030 = 0; // bit 7: Upper Ensem, bit 6: Lower Ensem, bits 5..4: Mode, bit 0: Mute
+    uint8_t latch2030 = 0; // bit 7: Upper Ensem, bit 6: Lower Ensem, bits 5..4: I21 555 buzzer pitch/enable, bit 0: INH mute strobe (active low)
     uint8_t latch2038 = 0; // bit 0: DCO2 GrpA(0..3), bit 1: DCO2 GrpB(4..5), bit 2: DCO2 GrpC(6..7), bit 3: GrpB is Lower
     uint8_t gateLatch = 0; // 0x3000: bit v = Voice v Gate HIGH
+    uint32_t inhStrobeCount = 0; // Increments on every falling edge (1 -> 0) of latch2030 bit 0
 };
 
 // Hardware-level front panel display & LED state driven directly by Master 8031 ports 0x2400..0x2707.
@@ -82,6 +83,14 @@ public:
     // MIDI OUT <- Slave TXD callback (includes Tauntek SysEx dumps!)
     void setMidiOutCallback(std::function<void(uint8_t)> cb) { onMidiOut_ = std::move(cb); }
 
+    // Active MIDI channel & Omni state (Master IRAM 0x4D & 0x24.6; identical in Stock & Tauntek).
+    uint8_t activeMidiChannel() const noexcept { return uint8_t(master_.iram(0x4D) & 0x0F); }
+    bool isOmniOff() const noexcept { return (master_.iram(0x24) & 0x40) != 0; }
+
+    // Clear both Upper (0x0F28..0x0F2F) and Lower/seq (0x0F20..0x0F27) MIDI key bitmaps,
+    // and optionally zero gateLatch_ immediately (true on Panic / CC 120 / reset / loadSnapshot).
+    void clearMidiHeldNotes(bool clearGateLatch = false) noexcept;
+
     // Front Panel Switch Matrix (row 0..5 -> 0x2100..0x2105, bit 0..7)
     void setPanelButton(int row, int bit, bool pressed);
     void pressPanelButtonBriefly(int row, int bit, int holdMs = 35);
@@ -104,8 +113,8 @@ public:
     void setPitchBendLever(float normalized);
     float pitchBendLever() const { return pitchBendLever_; }
 
-    // External Sequencer Clock (Master P3.3 INT1)
-    void pulseExtClock();
+    // External Sequencer Clock (Master P3.3 INT1, polled in 1 kHz INT0 ISR, dual-edge 24 PPQN)
+    void pulseExtClock(int durationUs = 2000);
 
     // Read current hardware states
     VoiceBoardState getVoiceBoardState() const;
@@ -117,6 +126,11 @@ public:
     void copyUpperToLower();
     void copyLowerToUpper();
     void swapUpperLower();
+
+    // Active 70-byte Upper (0x0000..0x0045) & Lower (0x0080..0x00C5) NVRAM buffers + mode byte (0x0046).
+    void getActivePatchBuffers(uint8_t upper70[70], uint8_t lower70[70], uint8_t& modeByte) const noexcept;
+    void setActivePatchBuffers(const uint8_t* upper70, const uint8_t* lower70,
+                               uint8_t modeByte, bool applyMode) noexcept;
 
     // Full machine snapshot (dual 8031 CPUs, NVRAM, Slave RAM, 10x 8253 PITs, 48x S&H DACs,
     // control latches, and VFD/LED panel state) so unsaved edits & active patch survive restarts.
@@ -141,6 +155,11 @@ public:
     MachineSnapshot saveSnapshot() const;
     void loadSnapshot(const MachineSnapshot& snap);
 
+    // Load ROMs and immediately apply a MachineSnapshot without running the 2.1 s boot fast-forward.
+    bool loadRomsWithSnapshot(const uint8_t* masterRom, size_t masterSize,
+                              const uint8_t* slaveRom, size_t slaveSize,
+                              const MachineSnapshot& snap);
+
     // Helper: decode current 8-character VFD display to human-readable ASCII string (left-to-right!)
     std::string decodeVfdAscii() const;
     void decodeVfdAsciiFixed(char* dst, size_t dstSize) const noexcept;
@@ -150,6 +169,10 @@ public:
 
     // Helper: read patch name (0..47) directly from NVRAM
     std::string readNvramPatchName(int program0to47) const;
+
+    // Lock-free-friendly zero-allocation patch-name reader + revision counter.
+    void readAllPatchNames(std::array<std::array<char, 9>, 48>& out) const noexcept;
+    uint32_t patchNamesRevision() const noexcept { return patchNamesRev_; }
 
     // Inspection
     bool isReady() const { return master_.hasRom() && slave_.hasRom(); }
@@ -178,6 +201,7 @@ private:
     uint8_t latch2030_ = 0;
     uint8_t latch2038_ = 0;
     uint8_t gateLatch_ = 0;
+    uint32_t inhStrobeCount_ = 0;
 
     // Input matrices (active HIGH)
     std::array<uint8_t, 6> panelSwitches_{};
@@ -192,7 +216,8 @@ private:
         int bit = 0;
         int remainingUs = 0;
     };
-    std::vector<TimedPress> timedPresses_;
+    std::array<TimedPress, 32> timedPresses_{};
+    size_t timedPressCount_ = 0;
 
     // Quadrature Data Wheel generator (Master T1=P3.5, T0=P3.4)
     int wheelQueue_ = 0; // positive=CW, negative=CCW
@@ -216,11 +241,13 @@ private:
     PanelHardwareState panel_{};
     std::array<uint8_t, 8> stage24_{}, stage25_{}, stage26_{}, stage27_{};
     uint8_t lastDispHighByte_ = 0;
+    uint32_t patchNamesRev_ = 1;
 
     std::function<void(uint8_t)> onMidiOut_;
 
     void wireBuses();
     void initDefaultNvram();
+    void syncActiveBuffersToSlave(bool upper, bool lower) noexcept;
     void tickWheelOnInt0();
 };
 

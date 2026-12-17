@@ -281,6 +281,7 @@ void OpenAmSx240Editor::applyUiPreferences(const suite::ExtendedSettings& s) {
     hoverBar_.setVisible(showHoverBar_);
     const auto th = suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF36C2DA));
     if (suiteToolbar_) {
+        suiteToolbar_->setMasterState(s.rt.masterVolumeDb, s.rt.limiterMode, s.rt.lockMasterSection);
         suiteToolbar_->setTheme(th);
         suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
     }
@@ -430,6 +431,10 @@ void OpenAmSx240Editor::toggleExtendedSettingsOverlay() {
         applyUiPreferences(next);
     };
     cb.onSaveDefaults = [this]() { processor_.getExtendedSettings().saveDefaults("OpenAM-SX240"); };
+    cb.onSaveCcProfile = [this](const juce::File& f) { processor_.midiCc().saveProfile(f); };
+    cb.onLoadCcProfile = [this](const juce::File& f) {
+        if (processor_.midiCc().loadProfile(f)) processor_.markSessionStateDirty();
+    };
     cb.onClose = [this] { settingsDialog_.reset(); repaint(); };
 
     auto romInfo = processor_.buildHardwareRomInfo();
@@ -464,8 +469,26 @@ void OpenAmSx240Editor::toggleExtendedSettingsOverlay() {
                                   });
     };
 
+    suite::ExtendedSettingsCapabilities caps;
+    caps.showQuality = false;
+    caps.showSafetyBuffer = false;
+    caps.showMulticore = false;
+    caps.showOpenGl = false;
+    caps.showVelocityAftertouch = false;
+    caps.showPitchBendOverride = false;
+    caps.showMpe = false;
+    caps.showMacros = false;
+    caps.showTuningControls = false;
+    caps.showVoiceControls = false;
+    caps.showVoiceSpread = false;
+    caps.showAuthenticDac = false;
+    caps.showPostFxTab = false;
+    caps.turboMidiLabel = "Fast CC Pacing (2.4 ms vs 4.5 ms; 31.25 kbps UART)";
+    caps.sustainInvertLabel = "Invert CC 64 Polarity (Release Cancel)";
+
     settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
-        processor_.getExtendedSettings(), &processor_.midiCc(), &processor_.mtsClient(), romInfo, std::move(cb), "OpenAM-SX240");
+        processor_.getExtendedSettings(), &processor_.midiCc(), &processor_.mtsClient(),
+        romInfo, std::move(cb), "OpenAM-SX240", std::move(caps));
     settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF36C2DA)));
     addAndMakeVisible(*settingsDialog_);
     resized();

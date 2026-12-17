@@ -1,41 +1,45 @@
 #pragma once
 
+#include "Ssm2044Filter.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace sx240 {
 
 // Circuit-level replication of the Kawai SX-240 ST-17 Triple-Phase Analog Ensemble Board:
-//   - Signetics NE571 Dual Compander (exact feedback 2:1 compressor + phase-independent
-//     feedforward 1:2 expander) with symmetrical R1 = 10k / C_rect = 1uF (10 ms) rectifier
-//     averaging, realistic DC-bias floor (zero percussive pumping overshoot!), and matched
-//     2.8 kHz pre-/de-emphasis -> exact 0.0 dB unity gain across steady & transient signals!
-//   - 2x internal oversampling (96 kHz at 48 kHz host) for the 3-pole Butterworth Sallen-Key
-//     anti-aliasing & reconstruction filters (~8.5 kHz) + continuous-time boxcar-integrated
-//     MN3009 staircase readout (crushing host-rate BBD clock aliasing below -73 dBc!)
-//   - 3x Matsushita MN3009 256-stage Bucket-Brigade Device (BBD) discrete charge-transfer
-//     shift registers clocked by 3 independent discrete 2SA564 VCOs sweeping 45 kHz .. 90 kHz
-//     (exact delay 2.84 ms .. 5.69 ms, with slight natural ~1.4% transistor-pair spread)
-//   - Dual 3-phase CD4049 ring LFOs (0 / 120 / 240 deg) at exact hardware ST-17 rates:
-//       Slow Chorus LFO = 0.66 Hz, Fast Vibrato LFO = 6.60 Hz
-//   - Authentic ST-17 stereo output matrix:
-//       Left  = Line A + Line B (plus balanced dry anchor)
-//       Right = Line B + Line C (plus balanced dry anchor)
+//   - Signetics NE571 Dual Compander (feedback 2:1 compressor + 3 independent per-line
+//     feedforward 1:2 expanders) with 33 ms RC rectifier averaging (R_int = 10k, C_rect = 3.3uF)
+//     and Pin 5 DC-bias idle floor.
+//   - Adaptive oversampling (4x < 60 kHz, 2x < 120 kHz, 1x >= 120 kHz) for the 4-pole ~19 kHz
+//     ST-17 anti-aliasing & reconstruction LPFs (I16, I9a/I10a/I11a) + continuous-time
+//     boxcar-integrated MN3009 staircase readout.
+//   - 3x Matsushita MN3009 BBDs (256 half-stages with 2-phase clock => delay = 128 / f_CP)
+//     clocked by 3 discrete Q3/Q6 astable VCOs with closed-form logarithmic sweep law.
+//   - Per-line base-rate I9b Sallen-Key HPF (49.495 Hz, Q = 0.6220) + 47 nF coupling HPF (28.456 Hz).
+//   - Dual 3-phase CD4049BE ring LFOs (0 / 120 / 240 deg) at 0.6583 Hz & 6.582 Hz.
+//   - Pure 100% wet ST-17 stereo output matrix (net -1 polarity inversion, unity RMS):
+//       Left  = -(wB * B + wAC * C)
+//       Right = -(wAC * A + wB * B)
 class BbdEnsemble {
 public:
-    static constexpr int kStages = 256; // Exact Matsushita MN3009 stage count
+    static constexpr int kStages = 128; // MN3009 256 half-stages with 2-phase clock => delay = 128 / f_CP
+
+    BbdEnsemble() { resetNoiseSeeds(); }
 
     void setSampleRate(double sr) {
         sampleRate_ = std::max(8000.0, sr);
-        osSampleRate_ = sampleRate_ * 2.0; // 2x oversampled BBD & Sallen-Key reconstruction
+        osFactor_ = detail::oversampleFactor(sampleRate_);
+        osSampleRate_ = sampleRate_ * double(osFactor_);
+        hissAmp_ = 0.00031 * std::sqrt(osSampleRate_ / 48000.0);
         computeFilterCoeffs();
         reset();
     }
 
     void reset() {
         clearAudioState();
-        wetMix_ = 0.0;
+        resetNoiseSeeds();
         slowC_ = 1.0;
         slowS_ = 0.0;
         fastC_ = 1.0;
@@ -50,26 +54,242 @@ public:
             b.clockPhase = 0.0;
             b.curOut = 0.0;
             b.reconLp.reset();
+            b.downsampler.reset();
+            b.skHpf.reset();
+            b.coupHpf.reset();
+            b.expRectEnv = kIdleFloor;
         }
         preLp_.reset();
-        postLpL_.reset();
-        postLpR_.reset();
-        preEmphState_ = 0.0;
-        deEmphStateL_ = 0.0;
-        deEmphStateR_ = 0.0;
         compRectEnv_ = kIdleFloor;
-        expRectEnv_ = kIdleFloor;
-        lastCompSample_ = 0.0;
+        upsampler_.reset();
         lastBbdIn_ = 0.0;
         audioDirty_ = false;
     }
 
+    // Pure 100% wet ST-17 ensemble return (0% dry bleed, NO internal crossfade).
+    // When enabled == false: flushes stale state once, sets outL = outR = 0.0, advances LFOs.
+    // When enabled == true: returns 100% wet with net -1 polarity inversion relative to dryIn,
+    // LEFT = -(wB * B + wAC * C), RIGHT = -(wAC * A + wB * B), normalized to unity RMS.
     inline void process(double dryIn, bool enabled, double& outL, double& outR) {
-        // Clickless FET/analog switch crossfade (~8 ms)
-        double targetMix = enabled ? 1.0 : 0.0;
-        wetMix_ += (targetMix - wetMix_) * mixAlpha_;
+        advanceLfos();
 
-        // Free-running dual 3-phase CD4049 RC ring LFOs (exact ST-17 rates: 0.66 Hz & 6.60 Hz)
+        if (!enabled) {
+            // Flush any stale BBD bucket contents once while bypassed so re-engaging
+            // Ensemble mid-note never leaks old audio from a previous patch!
+            if (audioDirty_) clearAudioState();
+            outL = 0.0;
+            outR = 0.0;
+            return;
+        }
+        audioDirty_ = true;
+
+        // ==================== 1. NE571 FEEDBACK 2:1 COMPRESSOR ====================
+        const double compGain = std::clamp(kVref / std::max(kIdleFloor, compRectEnv_), 0.30, 2.5);
+        const double compRaw = dryIn * compGain;
+        const double compSig = detail::fastTanh(compRaw * 0.55) * (1.0 / 0.55);
+
+        compRectEnv_ += (std::abs(compSig) - compRectEnv_) * rectAlpha_;
+        if (compRectEnv_ < 1e-24) compRectEnv_ = 0.0;
+
+        // ==================== 2. 3-PHASE CD4049 LFOs & Q3/Q6 VCO SWEEP ====================
+        constexpr double kSin120 = 0.86602540378443864676;
+        const double sS0 = slowS_;
+        const double cS0 = slowC_;
+        const double sSlow[3] = {
+            sS0,
+            -0.5 * sS0 + kSin120 * cS0,
+            -0.5 * sS0 - kSin120 * cS0
+        };
+        const double sF0 = fastS_;
+        const double cF0 = fastC_;
+        const double sFast[3] = {
+            sF0,
+            -0.5 * sF0 + kSin120 * cF0,
+            -0.5 * sF0 - kSin120 * cF0
+        };
+
+        // Closed-form Q3/Q6 astable law (+h3 flattens slow-LFO peaks into a trapezoid).
+        constexpr double kH3 = 0.06;
+        constexpr double kSlowNorm = 1.0 - kH3;
+        constexpr double kFastMix = 4.7 / 39.0;
+        constexpr double kInvMixNorm = 1.0 / (1.0 + kFastMix);
+        constexpr double kTauCoeff = 3.7514 * 1.08;
+        constexpr double kVamp = 1.45;
+        constexpr double kVcoTrim[3] = { 0.985, 1.000, 1.015 };
+        double clkIncSub[3];
+        double invClkIncSub[3];
+        const double invOsSr = 1.0 / osSampleRate_;
+        for (int i = 0; i < 3; ++i) {
+            const double s = sSlow[i];
+            const double slowWave = (s + kH3 * (3.0 * s - 4.0 * s * s * s)) / kSlowNorm;
+            const double mod = (slowWave + kFastMix * sFast[i]) * kInvMixNorm;
+            const double vCtrl = std::max(10.8, 12.90 + kVamp * mod);
+            const double tauMs = kTauCoeff * std::log((vCtrl - 5.800) / 4.3215);
+            const double clkHz = std::clamp((128000.0 / tauMs) * kVcoTrim[i], 35000.0, 200000.0);
+            clkIncSub[i] = clkHz * invOsSr;
+            invClkIncSub[i] = 1.0 / clkIncSub[i];
+        }
+
+        // ==================== 3. OVERSAMPLED 4-POLE LPF + 3x 128-STAGE MN3009 ====================
+        double subIn[4]{};
+        upsampler_.upsample(compSig, osFactor_, subIn);
+
+        double lineSub[3][4]{};
+        for (int sub = 0; sub < osFactor_; ++sub) {
+            const double bbdIn = preLp_.process(subIn[sub]);
+            const double prevBbdIn = lastBbdIn_;
+            lastBbdIn_ = bbdIn;
+
+            for (int i = 0; i < 3; ++i) {
+                auto& b = bbd_[i];
+                const double boxcar = stepMn3009Line(b, prevBbdIn, bbdIn, clkIncSub[i], invClkIncSub[i]);
+                const double hiss = nextBipolarNoise(b.noiseState) * hissAmp_;
+                lineSub[i][sub] = b.reconLp.process(boxcar + hiss);
+            }
+        }
+        double lineOut[3];
+        for (int i = 0; i < 3; ++i) {
+            lineOut[i] = bbd_[i].downsampler.downsample(lineSub[i], osFactor_);
+        }
+
+        // ==================== 4. PER-LINE HPFs, NE571 EXPANDERS & STEREO MATRIX ====================
+        double expOut[3];
+        for (int i = 0; i < 3; ++i) {
+            auto& b = bbd_[i];
+            const double hp = b.coupHpf.processFixed(b.skHpf.process(lineOut[i]));
+            b.expRectEnv += (std::abs(hp) - b.expRectEnv) * rectAlpha_;
+            if (b.expRectEnv < 1e-24) b.expRectEnv = 0.0;
+            const double expGain = std::clamp(std::max(kIdleFloor, b.expRectEnv) / kVref, 0.30, 3.0);
+            expOut[i] = hp * expGain;
+        }
+
+        constexpr double kWeightAC = 0.80283 / 1.14011; // 0.70417
+        constexpr double kWeightB  = 0.80952 / 1.14011; // 0.71003
+        outL = -(kWeightB * expOut[1] + kWeightAC * expOut[2]);
+        outR = -(kWeightAC * expOut[0] + kWeightB * expOut[1]);
+    }
+
+private:
+    static constexpr double kVref = 0.25;       // NE571 internal 0 dB reference
+    static constexpr double kIdleFloor = 0.10;  // NE571 Pin 5 DC-bias idle floor (max 2.5x idle gain)
+
+    struct BiquadTdf2 {
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+        double z1 = 0.0, z2 = 0.0;
+
+        void setLowPass(double fcHz, double q, double sr) noexcept {
+            const double fc = std::clamp(fcHz, 10.0, sr * 0.48);
+            const double k = std::tan(detail::kPi * fc / sr);
+            const double k2 = k * k;
+            const double kOverQ = k / q;
+            const double norm = 1.0 / (1.0 + kOverQ + k2);
+            b0 = k2 * norm;
+            b1 = 2.0 * b0;
+            b2 = b0;
+            a1 = 2.0 * (k2 - 1.0) * norm;
+            a2 = (1.0 - kOverQ + k2) * norm;
+        }
+
+        void setHighPass(double fcHz, double q, double sr) noexcept {
+            const double fc = std::clamp(fcHz, 1.0, sr * 0.48);
+            const double k = std::tan(detail::kPi * fc / sr);
+            const double k2 = k * k;
+            const double kOverQ = k / q;
+            const double norm = 1.0 / (1.0 + kOverQ + k2);
+            b0 = norm;
+            b1 = -2.0 * norm;
+            b2 = norm;
+            a1 = 2.0 * (k2 - 1.0) * norm;
+            a2 = (1.0 - kOverQ + k2) * norm;
+        }
+
+        void reset() noexcept { z1 = z2 = 0.0; }
+
+        inline double process(double x) noexcept {
+            const double y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            if (std::abs(z1) < 1e-24) z1 = 0.0;
+            if (std::abs(z2) < 1e-24) z2 = 0.0;
+            return y;
+        }
+    };
+
+    // 4-pole ~19 kHz ST-17 LPF (I16, I9a/I10a/I11a): two cascaded unity-DC bilinear TDF-II biquads.
+    struct FourPoleSt17Lpf {
+        BiquadTdf2 sec1;
+        BiquadTdf2 sec2;
+
+        void setSampleRate(double osSr) noexcept {
+            sec1.setLowPass(23778.762, 0.430260, osSr);
+            sec2.setLowPass(19090.295, 1.387854, osSr);
+        }
+
+        void reset() noexcept {
+            sec1.reset();
+            sec2.reset();
+        }
+
+        inline double process(double x) noexcept {
+            return sec2.process(sec1.process(x));
+        }
+    };
+
+    struct Mn3009Line {
+        std::array<float, kStages> buckets{};
+        int idx = 0;
+        double clockPhase = 0.0;
+        double curOut = 0.0;
+        double expRectEnv = kIdleFloor;
+        uint32_t noiseState = 0x13579BDFu;
+        FourPoleSt17Lpf reconLp;
+        detail::HalfbandCascade downsampler;
+        BiquadTdf2 skHpf;
+        OtaHighPassFilter coupHpf;
+    };
+
+    static inline double nextBipolarNoise(uint32_t& state) noexcept {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return double(int32_t(state)) * (1.0 / 2147483648.0);
+    }
+
+    // Continuous-time boxcar average of one MN3009 staircase readout over a single sub-sample.
+    static inline double stepMn3009Line(Mn3009Line& b, double prevBbdIn, double bbdIn,
+                                        double inc, double invInc) noexcept {
+        double nextPhase = b.clockPhase + inc;
+        if (nextPhase < 1.0) {
+            b.clockPhase = nextPhase;
+            return b.curOut;
+        }
+        double tCursor = 0.0;
+        double acc = 0.0;
+        double curVal = b.curOut;
+        while (nextPhase >= 1.0) {
+            nextPhase -= 1.0;
+            const double tEdge = std::clamp(1.0 - nextPhase * invInc, tCursor, 1.0);
+            acc += curVal * (tEdge - tCursor);
+            tCursor = tEdge;
+
+            const double sampled = prevBbdIn + tEdge * (bbdIn - prevBbdIn);
+
+            // Subtle MN3009 MOSFET bucket nonlinearity + physical 1-pole CTI charge residue (0.4%).
+            const double sc = std::clamp(sampled, -4.8, 4.8);
+            const double sClip = sc - 0.014 * sc * sc * sc;
+            const double popped = double(b.buckets[b.idx]);
+            curVal = 0.996 * popped + 0.004 * curVal;
+
+            b.buckets[b.idx] = float(sClip);
+            b.idx = (b.idx + 1) & (kStages - 1);
+        }
+        acc += curVal * (1.0 - tCursor);
+        b.curOut = curVal;
+        b.clockPhase = nextPhase;
+        return acc;
+    }
+
+    inline void advanceLfos() noexcept {
         const double nextSlowS = slowS_ * slowCos_ + slowC_ * slowSin_;
         const double nextSlowC = slowC_ * slowCos_ - slowS_ * slowSin_;
         slowS_ = nextSlowS; slowC_ = nextSlowC;
@@ -82,249 +302,45 @@ public:
             const double rf = 1.5 - 0.5 * (fastS_ * fastS_ + fastC_ * fastC_);
             fastS_ *= rf; fastC_ *= rf;
         }
-
-        if (wetMix_ < 1e-5 && !enabled) {
-            // Flush any stale BBD bucket contents once while bypassed so re-engaging
-            // Ensemble mid-note never leaks old audio from a previous patch!
-            if (audioDirty_) clearAudioState();
-            outL = dryIn;
-            outR = dryIn;
-            return;
-        }
-        audioDirty_ = true;
-
-        // ==================== 1. PRE-EMPHASIS + EXACT NE571 FEEDBACK COMPRESSOR ====================
-        // Gentle analog pre-emphasis (+5.3 dB shelf above 2.8 kHz)
-        preEmphState_ += (dryIn - preEmphState_) * emphAlpha_;
-        double preEmph = dryIn + 0.85 * (dryIn - preEmphState_);
-
-        // Signetics NE571 feedback 2:1 compressor (R_int=10k, C_rect=1uF -> 10 ms symmetrical RC,
-        // Pin 5 DC-bias idle floor prevents transient gain spikes on sharp percussive attacks!):
-        //   V_comp = V_in * (V_ref / V_rect_out) -> steady state |V_comp| = sqrt(V_ref * |V_in|)
-        double compGain = std::clamp(kVref / std::max(kIdleFloor, compRectEnv_), 0.30, 2.5);
-        double compRaw = preEmph * compGain;
-        double compSig = fastTanh(compRaw * 0.55) * (1.0 / 0.55);
-
-        double absComp = std::abs(compSig);
-        compRectEnv_ += (absComp - compRectEnv_) * rectAlpha_;
-
-        // ==================== 2. 3-PHASE CD4049 LFOs (QUADRATURE PHASOR) ====================
-        constexpr double kSin120 = 0.86602540378443864676;
-        const double sS0 = slowS_;
-        const double cS0 = slowC_;
-        double sSlow[3] = {
-            sS0,
-            -0.5 * sS0 + kSin120 * cS0,
-            -0.5 * sS0 - kSin120 * cS0
-        };
-        const double sF0 = fastS_;
-        const double cF0 = fastC_;
-        double sFast[3] = {
-            sF0,
-            -0.5 * sF0 + kSin120 * cF0,
-            -0.5 * sF0 - kSin120 * cF0
-        };
-
-        // Discrete 2SA564 VCO clock rates (45 kHz .. 90 kHz -> 5.69 ms .. 2.84 ms)
-        // Symmetric spread around center Line B ensures balanced stereo matrix (L=A+B, R=B+C)
-        constexpr double kVcoTrim[3] = { 0.990, 1.000, 1.010 };
-        double clkIncSub[3];
-        double invClkIncSub[3];
-        const double invOsSr = 1.0 / osSampleRate_;
-        for (int i = 0; i < 3; ++i) {
-            double s = sSlow[i];
-            double slowWave = s - 0.08 * (3.0 * s - 4.0 * s * s * s);
-            double clkHz = (63500.0 * kVcoTrim[i]) * (1.0 + 0.27 * slowWave + 0.065 * sFast[i]);
-            clkHz = std::clamp(clkHz, 42000.0, 96000.0);
-            clkIncSub[i] = clkHz * invOsSr;
-            invClkIncSub[i] = 1.0 / clkIncSub[i];
-        }
-
-        // ==================== 3. 2x OVERSAMPLED SALLEN-KEY + 3x 256-STAGE MN3009 ====================
-        double prevComp = lastCompSample_;
-        lastCompSample_ = compSig;
-        double subInputs[2] = { 0.5 * (prevComp + compSig), compSig };
-
-        double lineOut[3] = { 0.0, 0.0, 0.0 };
-        for (int sub = 0; sub < 2; ++sub) {
-            double bbdIn = preLp_.process(subInputs[sub]);
-            double prevBbdIn = lastBbdIn_;
-            lastBbdIn_ = bbdIn;
-
-            for (int i = 0; i < 3; ++i) {
-                auto& b = bbd_[i];
-                double inc = clkIncSub[i];
-                double phase = b.clockPhase;
-                double nextPhase = phase + inc;
-
-                // Continuous-time boxcar average of the MN3009 staircase over this 2x sub-sample
-                double boxcar = 0.0;
-                if (nextPhase < 1.0) {
-                    boxcar = b.curOut;
-                    b.clockPhase = nextPhase;
-                } else {
-                    double tCursor = 0.0;
-                    double acc = 0.0;
-                    double curVal = b.curOut;
-                    const double invInc = invClkIncSub[i];
-                    while (nextPhase >= 1.0) {
-                        nextPhase -= 1.0;
-                        double tEdge = std::clamp(1.0 - nextPhase * invInc, tCursor, 1.0);
-                        acc += curVal * (tEdge - tCursor);
-                        tCursor = tEdge;
-
-                        double sampled = prevBbdIn + tEdge * (bbdIn - prevBbdIn);
-
-                        // Subtle MN3009 MOSFET bucket nonlinearity + physical 1-pole CTI charge residue
-                        // (leaves 5% of prior bucket charge behind on transfer -> authentic BBD warmth,
-                        // zero feedforward leak, exact 1.000 DC gain!)
-                        double sc = std::clamp(sampled, -4.8, 4.8);
-                        double sClip = sc - 0.014 * sc * sc * sc;
-                        double popped = double(b.buckets[b.idx]);
-                        curVal = 0.95 * popped + 0.05 * curVal;
-
-                        b.buckets[b.idx] = float(sClip);
-                        b.idx = (b.idx + 1) & (kStages - 1);
-                    }
-                    acc += curVal * (1.0 - tCursor);
-                    b.curOut = curVal;
-                    b.clockPhase = nextPhase;
-                    boxcar = acc;
-                }
-
-                double filt = b.reconLp.process(boxcar);
-                lineOut[i] += 0.5 * filt;
-            }
-        }
-
-        // ==================== 4. PHASE-INDEPENDENT NE571 EXPANDER + ST-17 STEREO MATRIX ====================
-        // Track the phase-independent average envelope across all 3 MN3009 outputs BEFORE L/R comb summing!
-        // This guarantees exact 1:1 inverse companding (no comb-filter squaring artifacts and zero transient pump!).
-        double bbdAvgAbs = (std::abs(lineOut[0]) + std::abs(lineOut[1]) + std::abs(lineOut[2])) * (1.0 / 3.0);
-        expRectEnv_ += (bbdAvgAbs - expRectEnv_) * rectAlpha_;
-        double expGain = std::clamp(std::max(kIdleFloor, expRectEnv_) / kVref, 0.30, 3.0);
-
-        // Authentic ST-17 stereo summing: Left = Line A + Line B, Right = Line B + Line C
-        constexpr double kSumScale = 0.74; // Equal-power normalization for 2 decorrelated lines (~1/sqrt(2))
-        double wetL = kSumScale * (lineOut[0] + lineOut[1]) * expGain;
-        double wetR = kSumScale * (lineOut[1] + lineOut[2]) * expGain;
-
-        // Exact inverse de-emphasis (-5.3 dB shelf above 2.8 kHz)
-        deEmphStateL_ += (wetL - deEmphStateL_) * deEmphAlpha_;
-        deEmphStateR_ += (wetR - deEmphStateR_) * deEmphAlpha_;
-        if (std::abs(preEmphState_) < 1e-24) preEmphState_ = 0.0;
-        if (std::abs(deEmphStateL_) < 1e-24) deEmphStateL_ = 0.0;
-        if (std::abs(deEmphStateR_) < 1e-24) deEmphStateR_ = 0.0;
-        wetL = 0.5405 * wetL + 0.4595 * deEmphStateL_;
-        wetR = 0.5405 * wetR + 0.4595 * deEmphStateR_;
-
-        // Final gentle analog output buffer bandwidth polish
-        wetL = postLpL_.process(wetL);
-        wetR = postLpR_.process(wetR);
-
-        // Unity-power ST-17 ensemble blend:
-        // Dry anchor (0.28) + lush 3-phase wet (0.98) -> exact 0.0 +/- 0.4 dB loudness match on ENSEM toggle!
-        double dryGain = 1.0 - 0.72 * wetMix_;
-        double wetGain = 0.98 * wetMix_;
-        outL = dryIn * dryGain + wetL * wetGain;
-        outR = dryIn * dryGain + wetR * wetGain;
     }
 
-private:
-    static inline double fastTanh(double x) noexcept {
-        if (std::abs(x) <= 2.2) {
-            const double x2 = x * x;
-            return x * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)))
-                     / (135135.0 + x2 * (62370.0 + x2 * (3150.0 + 28.0 * x2)));
-        }
-        return std::tanh(x);
+    void resetNoiseSeeds() noexcept {
+        constexpr uint32_t kSeeds[3] = { 0x13579BDFu, 0x2468ACE0u, 0x9E3779B9u };
+        for (int i = 0; i < 3; ++i) bbd_[i].noiseState = kSeeds[i];
     }
-
-    static constexpr double kVref = 0.25;       // NE571 internal 0 dB reference
-    static constexpr double kIdleFloor = 0.10;  // NE571 Pin 5 DC-bias idle floor (max 2.5x idle gain)
-
-    // 3-pole Butterworth Sallen-Key LPF (1-pole + 2-pole biquad, Q = 1.0)
-    struct ThreePoleButterworth {
-        double a1 = 0.0, b0 = 1.0, b1 = 0.0, b2 = 0.0, a1q = 0.0, a2q = 0.0;
-        double z1p = 0.0;
-        double z1 = 0.0, z2 = 0.0;
-
-        void setCutoff(double fc, double sr) {
-            fc = std::clamp(fc, 100.0, sr * 0.42);
-            a1 = std::exp(-2.0 * 3.14159265358979323846 * fc / sr);
-            double w0 = 2.0 * 3.14159265358979323846 * fc / sr;
-            double cosw = std::cos(w0);
-            double sinw = std::sin(w0);
-            double alpha = sinw * 0.5;
-            double a0 = 1.0 + alpha;
-            b0 = ((1.0 - cosw) * 0.5) / a0;
-            b1 = (1.0 - cosw) / a0;
-            b2 = b0;
-            a1q = (-2.0 * cosw) / a0;
-            a2q = (1.0 - alpha) / a0;
-        }
-
-        void reset() { z1p = z1 = z2 = 0.0; }
-
-        inline double process(double x) {
-            // Tiny denormal-prevention guard ensures zero idle CPU spikes in any DAW host
-            z1p = (1.0 - a1) * x + a1 * z1p;
-            if (std::abs(z1p) < 1e-24) z1p = 0.0;
-            double y = b0 * z1p + z1;
-            z1 = b1 * z1p - a1q * y + z2;
-            z2 = b2 * z1p - a2q * y;
-            if (std::abs(z1) < 1e-24) z1 = 0.0;
-            if (std::abs(z2) < 1e-24) z2 = 0.0;
-            return y;
-        }
-    };
-
-    struct Mn3009Line {
-        std::array<float, kStages> buckets{};
-        int idx = 0;
-        double clockPhase = 0.0;
-        double curOut = 0.0;
-        ThreePoleButterworth reconLp;
-    };
 
     void computeFilterCoeffs() {
-        double fc = std::min(8500.0, osSampleRate_ * 0.35);
-        preLp_.setCutoff(fc, osSampleRate_);
-        for (auto& b : bbd_) b.reconLp.setCutoff(fc, osSampleRate_);
-        postLpL_.setCutoff(std::min(12500.0, sampleRate_ * 0.43), sampleRate_);
-        postLpR_.setCutoff(std::min(12500.0, sampleRate_ * 0.43), sampleRate_);
+        preLp_.setSampleRate(osSampleRate_);
+        for (auto& b : bbd_) {
+            b.reconLp.setSampleRate(osSampleRate_);
+            b.skHpf.setHighPass(49.495, 0.6220, sampleRate_);
+            b.coupHpf.setFixedCutoff(28.456, sampleRate_);
+        }
 
-        constexpr double kTwoPi = 6.28318530717958647692;
-        const double slowInc = kTwoPi * 0.66 / sampleRate_;
-        const double fastInc = kTwoPi * 6.60 / sampleRate_;
+        constexpr double kSlowHz = 0.6583;
+        constexpr double kFastHz = 6.582;
+        constexpr double kTwoPi = 2.0 * detail::kPi;
+        const double slowInc = kTwoPi * kSlowHz / sampleRate_;
+        const double fastInc = kTwoPi * kFastHz / sampleRate_;
         slowCos_ = std::cos(slowInc); slowSin_ = std::sin(slowInc);
         fastCos_ = std::cos(fastInc); fastSin_ = std::sin(fastInc);
-        mixAlpha_ = 1.0 - std::exp(-1.0 / (0.008 * sampleRate_));
 
-        emphAlpha_   = 1.0 - std::exp(-kTwoPi * 2800.0 / sampleRate_);
-        deEmphAlpha_ = 1.0 - std::exp(-kTwoPi * 1513.5 / sampleRate_);
-
-        // Symmetrical NE571 full-wave averaging RC (R_int = 10 kOhm, C_rect = 1 uF -> tau = 10 ms)
-        rectAlpha_ = 1.0 - std::exp(-1.0 / (0.010 * sampleRate_));
+        // NE571 full-wave averaging RC (R_int = 10 kOhm, C_rect = 3.3 uF -> tau = 33 ms)
+        rectAlpha_ = 1.0 - std::exp(-1.0 / (0.033 * sampleRate_));
     }
 
     double sampleRate_ = 48000.0;
-    double osSampleRate_ = 96000.0;
+    int osFactor_ = 4;
+    double osSampleRate_ = 192000.0;
+    double hissAmp_ = 0.00062;
     std::array<Mn3009Line, 3> bbd_{};
-    ThreePoleButterworth preLp_;
-    ThreePoleButterworth postLpL_;
-    ThreePoleButterworth postLpR_;
+    FourPoleSt17Lpf preLp_;
 
     double slowCos_ = 1.0, slowSin_ = 0.0, fastCos_ = 1.0, fastSin_ = 0.0;
-    double mixAlpha_ = 0.002;
-    double emphAlpha_ = 0.3, deEmphAlpha_ = 0.18;
-    double rectAlpha_ = 0.002;
-    double preEmphState_ = 0.0;
-    double deEmphStateL_ = 0.0, deEmphStateR_ = 0.0;
-    double compRectEnv_ = kIdleFloor, expRectEnv_ = kIdleFloor;
-    double lastCompSample_ = 0.0;
+    double rectAlpha_ = 0.000631113895;
+    double compRectEnv_ = kIdleFloor;
+    detail::HalfbandCascade upsampler_;
     double lastBbdIn_ = 0.0;
-    double wetMix_ = 0.0;
     double slowC_ = 1.0, slowS_ = 0.0;
     double fastC_ = 1.0, fastS_ = 0.0;
     unsigned int lfoNormCtr_ = 0;

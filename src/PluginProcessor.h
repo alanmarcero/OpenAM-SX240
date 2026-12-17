@@ -32,6 +32,7 @@ public:
         std::string vfdAscii = "NO ROM  ";
         int activeParamIdx = -1;
         uint8_t activeVoices = 0;
+        uint8_t lowerVoiceMask = 0;
         std::array<float, 8> voiceEnvs{};
         std::array<float, 128> scopeL{};
         std::array<float, 128> scopeR{};
@@ -43,7 +44,7 @@ public:
         float pitchBendLever = 0.0f;
         float modWheel = 0.0f;
         float masterVolume = 0.85f;
-        float lowerVolume = 1.0f;
+        float lowerVolume = 0.35f;
         float peakL = 0.0f;
         float peakR = 0.0f;
         float limiterGrDb = 0.0f;
@@ -71,7 +72,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    double getTailLengthSeconds() const override { return 60.0; }
 
     int getNumPrograms() override { return 48; }
     int getCurrentProgram() override { return currentProgram_.load(std::memory_order_relaxed); }
@@ -197,6 +198,7 @@ private:
         char vfdAscii[16]{};
         int activeParamIdx = -1;
         uint8_t activeVoices = 0;
+        uint8_t lowerVoiceMask = 0;
         std::array<float, 8> voiceEnvs{};
         std::array<float, 128> scopeL{};
         std::array<float, 128> scopeR{};
@@ -208,7 +210,7 @@ private:
         float pitchBendLever = 0.0f;
         float modWheel = 0.0f;
         float masterVolume = 0.85f;
-        float lowerVolume = 1.0f;
+        float lowerVolume = 0.35f;
         float peakL = 0.0f;
         float peakR = 0.0f;
         float limiterGrDb = 0.0f;
@@ -219,15 +221,41 @@ private:
         char statusText[128]{};
     };
 
+    struct PatchNamesPod {
+        std::array<std::array<char, 9>, 48> names{};
+    };
+
+    struct ActivePatchPod {
+        std::array<uint8_t, 70> upper{};
+        std::array<uint8_t, 70> lower{};
+        uint8_t modeByte = 0;
+        bool valid = false;
+    };
+
+    struct DeferredMidiMsg {
+        std::array<uint8_t, 3> data{};
+        uint8_t size = 0;
+    };
+
     struct QueuedCc { uint8_t status = 0xB0; uint8_t cc = 0; uint8_t val = 0; };
     struct ButtonStep { int row = 0; int bit = 0; int holdUs = 0; int gapUs = 0; };
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
     void timerCallback() override;
+    bool pushUiCmd(const UiCmd& cmd);
     void enqueuePacedCcLocked(uint8_t cc, uint8_t value, uint8_t channel = 0);
+    void clearCcQueueLocked() noexcept;
     void pushButtonStepLocked(const ButtonStep& step);
     void clearButtonSeqLocked() noexcept { btnSeqHead_ = btnSeqTail_ = btnSeqCount_ = 0; }
+    void releaseButtonSeqLocked();
+    void queueProgramSelectStepsLocked(int prog0to47);
+    void clearKeyTrackingLocked() noexcept;
+    void releaseMappedKeyLocked(int mappedNote) noexcept;
+    void performAllNotesOffLocked(bool silenceAudio, bool restoreRelease, bool clearBtnSeq);
+    void refreshLastRtParamsLocked();
+    void deferMidiBuffer(const juce::MidiBuffer& midiMessages) noexcept;
+    void drainDeferredMidiLocked(const suite::RtSettings& rt);
     void applyModWheelLocked(float val);
     void drainUiCommandsLocked();
     void syncChangedApvtsRtLocked();
@@ -270,10 +298,23 @@ private:
     bool seqHolding_ = false;
     int seqCurRow_ = -1, seqCurBit_ = -1;
 
+    static constexpr size_t kDeferredMidiCap = 512;
+    static constexpr size_t kDeferredSysexCap = 16384;
+    std::array<DeferredMidiMsg, kDeferredMidiCap> deferredMidi_{};
+    size_t deferredMidiHead_ = 0, deferredMidiTail_ = 0, deferredMidiCount_ = 0;
+    std::array<uint8_t, kDeferredSysexCap> deferredSysex_{};
+    size_t deferredSysexLen_ = 0;
+
+    std::mutex uiCmdPushMutex_;
     suite::SpscRing<UiCmd, 256> uiCmdFifo_;
     suite::SpscRing<uint8_t, 4096> midiOutByteFifo_;
     suite::MidiOutFramer<> midiOutFramer_;
     mutable suite::TripleBuffer<UiSnapshotPod> snapPodBuf_;
+    mutable suite::TripleBuffer<PatchNamesPod> patchNamesBuf_;
+    mutable std::mutex patchNamesReadMutex_;
+    uint32_t lastPublishedNamesRev_ = 0;
+    mutable suite::TripleBuffer<ActivePatchPod> activePatchBuf_;
+    mutable std::mutex activePatchReadMutex_;
 
     bool hostClockSync_ = false;
     double lastPpq_ = -1.0;
@@ -282,6 +323,8 @@ private:
 
     std::array<bool, 61> uiKeys_{};
     std::array<bool, 61> midiKeys_{};
+    std::array<int8_t, 16 * 128> activeMappedNote_{};
+    std::array<uint8_t, 61> midiKeyCount_{};
     std::array<float, 128> scopeL_{};
     std::array<float, 128> scopeR_{};
     int scopePos_ = 0;

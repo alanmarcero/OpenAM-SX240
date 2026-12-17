@@ -44,6 +44,8 @@ public:
                 ch_[sc].rwMode = rw;
                 ch_[sc].mode = m;
                 ch_[sc].expectMsb = false;
+                ch_[sc].pendingLsb = 0;
+                ch_[sc].loaded = false;
             }
             return;
         }
@@ -74,6 +76,12 @@ public:
         const auto& c = ch_[channel];
         if (!c.loaded) return 0;
         return c.reload == 0 ? 65536u : uint32_t(c.reload);
+    }
+
+    // Exact 8253 Mode 3 square-wave high duty: (N+1)/2 high vs (N-1)/2 low for odd N; 0.5 for even N or <= 1.
+    static constexpr double mode3Duty(uint32_t div) noexcept {
+        if (div <= 1u) return 0.5;
+        return double((div + 1u) >> 1) / double(div);
     }
 
     const Channel& channel(int idx) const { return ch_[(idx >= 0 && idx < 3) ? idx : 0]; }

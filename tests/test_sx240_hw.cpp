@@ -1,7 +1,12 @@
 #include "dsp/AnalogEngine.h"
 #include "emu/Sx240Board.h"
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -13,6 +18,29 @@ static void check(bool ok, const char* what) {
     if (!ok) ++gFails;
 }
 
+static bool readBinaryFile(const std::string& path, std::vector<uint8_t>& out) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return false;
+    const std::streamsize sz = f.tellg();
+    if (sz <= 0) return false;
+    f.seekg(0, std::ios::beg);
+    out.resize(size_t(sz));
+    return bool(f.read(reinterpret_cast<char*>(out.data()), sz));
+}
+
+static bool fileExists(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    return bool(f);
+}
+
+static bool isMidiHeldBitmapClear(const Sx240Board& board) {
+    const auto& nv = board.nvram();
+    for (size_t a = 0x0F20; a < 0x0F30; ++a) {
+        if (nv[a] != 0) return false;
+    }
+    return true;
+}
+
 static void renderAudioMs(Sx240Board& board, AnalogEngine& analog, int ms, double sr,
                           double& rmsL, double& rmsR, double& peak, double& stereoDiff) {
     int samples = int(sr * ms / 1000.0);
@@ -20,8 +48,6 @@ static void renderAudioMs(Sx240Board& board, AnalogEngine& analog, int ms, doubl
     peak = 0.0;
     double usAccum = 0.0;
     double usPerSample = 1000000.0 / sr;
-    VoiceBoardState hw = board.getVoiceBoardState();
-    int decimate = 0;
 
     for (int i = 0; i < samples; ++i) {
         usAccum += usPerSample;
@@ -30,9 +56,7 @@ static void renderAudioMs(Sx240Board& board, AnalogEngine& analog, int ms, doubl
             board.stepMicroseconds(stepUs);
             usAccum -= stepUs;
         }
-        if ((++decimate & 3) == 0) {
-            hw = board.getVoiceBoardState();
-        }
+        const VoiceBoardState hw = board.getVoiceBoardState();
         float l = 0.0f, r = 0.0f;
         analog.processSample(hw, l, r);
         sumL += double(l) * l;
@@ -83,12 +107,16 @@ int main() {
     std::printf("    VFD after A-1:    '%s'\n", vfdA1.c_str());
     check(vfdA1.find("MOVIN") != std::string::npos, "Real Master 8031 displays '*MOVIN*' on 16-seg VFD for Bank A-1");
 
-    // Press Program 2 (row 4 bit 6) -> Patch 1 (*STRING*)
+    // Press Program 2 (row 4 bit 6) -> Patch 1 (*STRING*) & verify INH mute strobe increments
+    const uint32_t inhBeforeSwitch = board.getVoiceBoardState().inhStrobeCount;
     board.pressPanelButtonBriefly(4, 6, 40);
     board.stepMicroseconds(150000);
     std::string vfdA2 = board.decodeVfdAscii();
-    std::printf("    VFD after A-2:    '%s'\n", vfdA2.c_str());
+    const uint32_t inhAfterSwitch = board.getVoiceBoardState().inhStrobeCount;
+    std::printf("    VFD after A-2:    '%s' (inhStrobeCount %u->%u)\n",
+                vfdA2.c_str(), inhBeforeSwitch, inhAfterSwitch);
     check(vfdA2.find("STRING") != std::string::npos, "Real Master 8031 displays '*STRING*' on 16-seg VFD for Bank A-2");
+    check(inhAfterSwitch > inhBeforeSwitch, "Slave CPU pulses INH mute strobe (latch2030.0) on patch switch");
 
     // Verify Ensemble LED/Latch turned ON for *STRING*!
     VoiceBoardState hwStr = board.getVoiceBoardState();
@@ -232,26 +260,262 @@ int main() {
     const std::string afterVfd = restoredBoard.decodeVfdAscii();
     std::printf("    Snapshot check: VFD '%s'->'%s', resDac %u->%u, cutDac %u->%u, latch2030 0x%02X->0x%02X, gate 0x%02X->0x%02X\n",
                 beforeVfd.c_str(), afterVfd.c_str(), beforeVb.shDac[0x23], afterVb.shDac[0x23],
-                beforeVb.shDac[0x22], afterVb.shDac[0x22], beforeVb.latch2030, afterVb.latch2030,
+                beforeVb.shDac[0x08], afterVb.shDac[0x08], beforeVb.latch2030, afterVb.latch2030,
                 beforeVb.gateLatch, afterVb.gateLatch);
     check(afterVfd == beforeVfd, "MachineSnapshot preserves active VFD / patch across restart");
     check(afterVb.upperVcaEgDiv[2] == beforeVb.upperVcaEgDiv[2], "MachineSnapshot preserves 8253 EG divisors across restart");
     check(afterVb.shDac[0x23] == beforeVb.shDac[0x23]
-          && afterVb.shDac[0x22] == beforeVb.shDac[0x22]
+          && afterVb.shDac[0x08] == beforeVb.shDac[0x08]
           && (afterVb.latch2030 & 0xF0) == (beforeVb.latch2030 & 0xF0),
           "MachineSnapshot preserves static filter/latch live edits across restart");
     check(afterVb.gateLatch == 0, "MachineSnapshot clears gateLatch on restore to prevent stuck notes");
+    check(restoredBoard.nvram()[0x10] == beforeSnap.nvram[0x10] && beforeSnap.nvram[0x10] != 0
+          && afterVb.inhStrobeCount == 0,
+          "MachineSnapshot guarded CC 123=0 preserves prior CC nvram_[0x10] and resets inhStrobeCount");
 
-    // Verify Stock Kawai Master ROM also boots cleanly!
-    Sx240Board stockBoard;
-    stockBoard.loadSysexFileToNvram("roms/factpres.syx");
-    bool stockOk = stockBoard.loadRomFiles("roms/sx240mst_stock.bin", "roms/sx240slv.bin");
-    check(stockOk, "Loaded Stock Kawai Master ROM (Kawai SX-240 ROM Firmware Binary.bin)");
-    stockBoard.stepMicroseconds(400000);
-    std::string stockVfd = stockBoard.decodeVfdAscii();
-    std::printf("    Stock ROM VFD after boot: '%s'\n", stockVfd.c_str());
-    check(stockVfd.find("MOVIN") != std::string::npos || stockVfd.find("        ") == std::string::npos,
-          "Stock Kawai Master ROM boots and drives 16-segment VFD display");
+    // Verify CC 64 = 0 clamps release vs CC 64 = 127 restores on SLOSTRNG (A-4) & clearMidiHeldNotes
+    {
+        board.sendMidiMessage(notesOff, sizeof(notesOff));
+        board.stepMicroseconds(80000);
+        const uint32_t relFull = board.getVoiceBoardState().upperVcaEgDiv[2];
+        const uint8_t cc64Clamp[3] = { 0xB0, 64, 0 };
+        const uint8_t cc64Restore[3] = { 0xB0, 64, 127 };
+        board.sendMidiMessage(cc64Clamp, 3);
+        board.stepMicroseconds(50000);
+        const uint32_t relClamp = board.getVoiceBoardState().upperVcaEgDiv[2];
+        board.sendMidiMessage(cc64Restore, 3);
+        board.stepMicroseconds(50000);
+        const uint32_t relRestore = board.getVoiceBoardState().upperVcaEgDiv[2];
+        std::printf("    CC 64 on SLOSTRNG: full=%u -> CC64=0 %u -> CC64=127 %u\n", relFull, relClamp, relRestore);
+        check(relFull > 500 && relClamp < 150 && relRestore == relFull,
+              "MIDI CC 64 = 0 clamps release divisor and CC 64 = 127 restores full release");
+
+        // Guarded Panic/reset sequence (CC 120=0, CC 123=0, CC 64=127) and follow-up CC 120=0, CC 123=0
+        // must preserve full release and prior nvram_[0x10] (Tauntek 0x0A70 guard).
+        const uint8_t cutBeforePanic = board.nvram()[0x10];
+        board.sendMidiMessage(cc64Clamp, 3);
+        board.stepMicroseconds(50000);
+        const uint8_t panicSeq[9] = { 0xB0, 120, 0, 0xB0, 123, 0, 0xB0, 64, 127 };
+        board.sendMidiMessage(panicSeq, sizeof(panicSeq));
+        board.stepMicroseconds(50000);
+        const uint32_t relAfterPanic = board.getVoiceBoardState().upperVcaEgDiv[2];
+        const uint8_t guardedAno[6] = { 0xB0, 120, 0, 0xB0, 123, 0 };
+        board.sendMidiMessage(guardedAno, sizeof(guardedAno));
+        board.stepMicroseconds(50000);
+        const uint32_t relAfterAno = board.getVoiceBoardState().upperVcaEgDiv[2];
+        check(relAfterPanic == relFull && relAfterAno == relFull && board.nvram()[0x10] == cutBeforePanic,
+              "Guarded CC 120=0 + CC 123=0 preserves CC 64=127 release across Panic/reset and keeps nvram_[0x10]");
+
+        const uint8_t noteC4[3] = { 0x90, 60, 100 };
+        board.sendMidiMessage(noteC4, 3);
+        board.stepMicroseconds(60000);
+        const bool heldBefore = board.getVoiceBoardState().gateLatch != 0 && !isMidiHeldBitmapClear(board);
+        board.clearMidiHeldNotes(false);
+        const bool mapCleared = isMidiHeldBitmapClear(board);
+        board.stepMicroseconds(80000);
+        const bool gateReleased = board.getVoiceBoardState().gateLatch == 0;
+        board.sendMidiMessage(noteC4, 3);
+        board.stepMicroseconds(60000);
+        const bool heldAgain = board.getVoiceBoardState().gateLatch != 0;
+        board.clearMidiHeldNotes(true);
+        const bool gateClearedNow = board.getVoiceBoardState().gateLatch == 0 && isMidiHeldBitmapClear(board);
+        check(heldBefore && mapCleared && gateReleased && heldAgain && gateClearedNow,
+              "clearMidiHeldNotes clears Upper/Lower MIDI bitmaps and optionally zeroes gateLatch immediately");
+    }
+
+    // Verify copyUpperToLower() & swapUpperLower() sync active buffers directly to Slave RAM
+    {
+        uint8_t upper[70]{}, lower[70]{};
+        uint8_t modeByte = 0;
+        board.getActivePatchBuffers(upper, lower, modeByte);
+        upper[0x10] = 77;
+        lower[0x10] = 22;
+        board.setActivePatchBuffers(upper, lower, modeByte, false);
+        board.copyUpperToLower();
+        bool copySynced = board.slaveRam(0x0080 + 0x10) == 77;
+        for (size_t k = 0; k < 70; ++k) {
+            if (board.slaveRam(uint16_t(0x0080 + k)) != (board.nvram()[0x0080 + k] & 0x7F)) copySynced = false;
+        }
+        upper[0x10] = 61;
+        lower[0x10] = 19;
+        board.setActivePatchBuffers(upper, lower, modeByte, false);
+        board.swapUpperLower();
+        bool swapSynced = board.slaveRam(0x0010) == 19 && board.slaveRam(0x0090) == 61;
+        for (size_t k = 0; k < 70; ++k) {
+            if (board.slaveRam(uint16_t(k)) != (board.nvram()[k] & 0x7F)) swapSynced = false;
+            if (board.slaveRam(uint16_t(0x0080 + k)) != (board.nvram()[0x0080 + k] & 0x7F)) swapSynced = false;
+        }
+        check(copySynced && swapSynced,
+              "copyUpperToLower() and swapUpperLower() recompute checksums and sync Slave RAM 0x0000/0x0080");
+    }
+
+    // Verify factseq.syx (8726 B) does not overwrite active Upper/Lower buffers 0x0000..0x0045 / 0x0080..0x00C5
+    const bool hasFactSeq = fileExists("roms/factseq.syx");
+    if (hasFactSeq) {
+        std::vector<uint8_t> seqRaw;
+        const bool seqRead = readBinaryFile("roms/factseq.syx", seqRaw);
+        Sx240Board seqBoard;
+        seqBoard.loadSysexFileToNvram("roms/factpres.syx");
+        uint8_t upperBefore[70]{}, lowerBefore[70]{};
+        uint8_t modeBefore = 0;
+        seqBoard.getActivePatchBuffers(upperBefore, lowerBefore, modeBefore);
+        upperBefore[0x10] = 73;
+        lowerBefore[0x10] = 31;
+        seqBoard.setActivePatchBuffers(upperBefore, lowerBefore, modeBefore, false);
+        seqBoard.getActivePatchBuffers(upperBefore, lowerBefore, modeBefore);
+        const int blocks = seqBoard.loadSysexToNvram(seqRaw.data(), seqRaw.size());
+        const bool activeUntouched = std::memcmp(&seqBoard.nvram()[0x0000], upperBefore, 70) == 0
+                                  && std::memcmp(&seqBoard.nvram()[0x0080], lowerBefore, 70) == 0;
+        check(seqRead && seqRaw.size() == 8726 && blocks == 9 && activeUntouched && seqBoard.nvram()[0x0E20] == 0x80,
+              "factseq.syx (8726 B) loads sequences without overwriting active Upper/Lower buffers");
+    }
+    if (!hasFactSeq) {
+        std::printf("  [skip] roms/factseq.syx not present; skipping sequence-only SysEx & EXT CLOCK checks\n");
+    }
+
+    // Verify initDefaultNvram() without factpres.syx displays INIT, cold reset finishes to BASIC240,
+    // full 7008 B factpres.syx arrives via one sendMidiMessage call, Split 6-2 SWAP ON, & EXT CLOCK 24 PPQN
+    {
+        Sx240Board initBoard;
+        const auto& defNv = initBoard.nvram();
+        const bool defBytesOk = defNv[0x0F61] == 0x32 && defNv[0x0100 + 0x3B] == 0x03
+                             && defNv[0x0100 + 0x3C] == 0x54 && defNv[0x0100 + 0x3F] == 0x62
+                             && defNv[0x0046] == 0x01;
+        initBoard.loadRomFiles("roms/sx240mst.bin", "roms/sx240slv.bin");
+        initBoard.stepMicroseconds(400000);
+        const std::string initVfd = initBoard.decodeVfdAscii();
+        std::printf("    initDefaultNvram() VFD: '%s'\n", initVfd.c_str());
+        check(defBytesOk && initVfd.find("INIT") != std::string::npos && initVfd.find("BASIC240") == std::string::npos,
+              "initDefaultNvram() boots to INIT (not BASIC240) with 0x0F61=0x32 and slot[0x3B]=0x03");
+
+        initBoard.reset(true); // 4.2 s fast-forward covers Tauntek RESET + MIDI-ch splash (~3.83 s)
+        const std::string coldVfd = initBoard.decodeVfdAscii();
+        std::printf("    Tauntek cold reset VFD: '%s'\n", coldVfd.c_str());
+        check(coldVfd.find("BASIC240") != std::string::npos,
+              "Tauntek cold reset reset(true) completes directly to BASIC240");
+
+        std::vector<uint8_t> presRaw;
+        if (readBinaryFile("roms/factpres.syx", presRaw)) {
+            initBoard.setMemoryProtectRelease(true);
+            initBoard.sendMidiMessage(presRaw.data(), presRaw.size());
+            initBoard.stepMicroseconds(2800000); // 7008 B @ 31,250 bps (~2.25 s) + margin
+            Sx240Board refSyx;
+            refSyx.loadSysexFileToNvram("roms/factpres.syx");
+            const bool all48Match = std::memcmp(&initBoard.nvram()[0x0100], &refSyx.nvram()[0x0100], 48 * 70) == 0;
+            check(presRaw.size() == 7008 && all48Match,
+                  "Full 7008 B factpres.syx transfers intact in one sendMidiMessage() call without truncation");
+        }
+
+        // Split 6-2 SWAP ON via persisted mode byte 0x0046 = 0x44 (Split + 6-2)
+        auto nv = initBoard.nvram();
+        nv[0x0046] = 0x44;
+        initBoard.setNvram(nv.data(), nv.size());
+        initBoard.reset(false);
+        initBoard.stepMicroseconds(200000);
+        const auto stSplit = initBoard.getVoiceBoardState();
+        std::printf("    Split 6-2 HW: shDac[0x1F]=%u shDac[0x2F]=%u latch2038=0x%02X\n",
+                    stSplit.shDac[0x1F], stSplit.shDac[0x2F], stSplit.latch2038);
+        check(stSplit.shDac[0x1F] < 512 && stSplit.shDac[0x2F] < 512 && (stSplit.latch2038 & 0x08) == 0,
+              "Split 6-2 enables SPLIT (shDac[0x1F] < 512) and SWAP ON (shDac[0x2F] < 512)");
+
+        if (hasFactSeq) {
+            initBoard.loadSysexFileToNvram("roms/factseq.syx");
+            nv = initBoard.nvram();
+            nv[0x0046] = 0x01;
+            nv[0x0F61] = 0x00; // Select EXT CLOCK
+            initBoard.setNvram(nv.data(), nv.size());
+            initBoard.reset(false);
+            initBoard.stepMicroseconds(200000);
+            initBoard.pressPanelButtonBriefly(2, 5, 40); // SEQ.
+            initBoard.stepMicroseconds(100000);
+            initBoard.pressPanelButtonBriefly(4, 7, 40); // Sequence 1
+            initBoard.stepMicroseconds(100000);
+            initBoard.pressPanelButtonBriefly(2, 4, 40); // START/STOP
+            initBoard.stepMicroseconds(100000);
+            const bool extClkActive = (initBoard.masterCpu().iram(0x2C) & 0x01) != 0;
+            const uint8_t clkBefore = initBoard.masterCpu().iram(0x2B);
+            initBoard.stepMicroseconds(100000);
+            const uint8_t clkFrozen = initBoard.masterCpu().iram(0x2B);
+            for (int i = 0; i < 24; ++i) {
+                initBoard.pulseExtClock();
+                initBoard.stepMicroseconds(10000);
+            }
+            const uint8_t clkAfter = initBoard.masterCpu().iram(0x2B);
+            std::printf("    EXT CLOCK (0x0F61=0x00): active=%d 0x2B=0x%02X->0x%02X->0x%02X\n",
+                        extClkActive ? 1 : 0, clkBefore, clkFrozen, clkAfter);
+            check(extClkActive && clkFrozen == clkBefore && clkAfter == 0x20,
+                  "EXT CLOCK holds frozen without pulses and advances 24 PPQN ticks (0x2B -> 0x20) on 24 pulses");
+        }
+    }
+
+    // Verify Stock 1984 Kawai Master ROM (boot, patch switch + INH, note-on/audio, initDefaultNvram, C+E+G)
+    const bool hasStockRom = fileExists("roms/sx240mst_stock.bin");
+    if (hasStockRom) {
+        Sx240Board stockBoard;
+        stockBoard.loadSysexFileToNvram("roms/factpres.syx");
+        const bool stockOk = stockBoard.loadRomFiles("roms/sx240mst_stock.bin", "roms/sx240slv.bin");
+        check(stockOk, "Loaded Stock Kawai Master ROM (roms/sx240mst_stock.bin)");
+        if (stockOk) {
+            stockBoard.stepMicroseconds(400000);
+            const std::string stockVfd = stockBoard.decodeVfdAscii();
+            std::printf("    Stock ROM VFD after boot: '%s'\n", stockVfd.c_str());
+            check(stockVfd.find("MOVIN") != std::string::npos || stockVfd.find("        ") == std::string::npos,
+                  "Stock Kawai Master ROM boots and drives 16-segment VFD display");
+
+            const uint32_t stockInh0 = stockBoard.getVoiceBoardState().inhStrobeCount;
+            stockBoard.pressPanelButtonBriefly(4, 6, 40); // A-2 (*STRING*)
+            stockBoard.stepMicroseconds(150000);
+            const std::string stockA2 = stockBoard.decodeVfdAscii();
+            const uint32_t stockInh1 = stockBoard.getVoiceBoardState().inhStrobeCount;
+            check(stockA2.find("STRING") != std::string::npos && stockInh1 > stockInh0,
+                  "Stock Kawai Master ROM switches to A-2 (*STRING*) and pulses INH mute strobe");
+
+            stockBoard.pressPanelButtonBriefly(4, 7, 40); // A-1 (*MOVIN*)
+            stockBoard.stepMicroseconds(150000);
+            AnalogEngine stockAnalog;
+            stockAnalog.setSampleRate(48000.0);
+            stockBoard.sendMidiMessage(noteOnA4, 3);
+            stockBoard.stepMicroseconds(60000);
+            const bool stockGated = stockBoard.getVoiceBoardState().gateLatch != 0;
+            double sL = 0.0, sR = 0.0, sPk = 0.0, stockDiff = 0.0;
+            renderAudioMs(stockBoard, stockAnalog, 300, 48000.0, sL, sR, sPk, stockDiff);
+            const uint8_t noteOffA4[3] = { 0x80, 69, 0 };
+            stockBoard.sendMidiMessage(noteOffA4, 3);
+            stockBoard.stepMicroseconds(80000);
+            const bool stockReleased = stockBoard.getVoiceBoardState().gateLatch == 0;
+            std::printf("    Stock ROM audio (A4): gated=%d rmsL=%.4f rmsR=%.4f peak=%.4f released=%d\n",
+                        stockGated ? 1 : 0, sL, sR, sPk, stockReleased ? 1 : 0);
+            check(stockGated && sL > 0.01 && sR > 0.01 && sPk < 1.15 && stockReleased,
+                  "Stock Kawai Master ROM gates MIDI note-on, renders audio, and releases cleanly");
+
+            Sx240Board stockInit;
+            stockInit.loadRomFiles("roms/sx240mst_stock.bin", "roms/sx240slv.bin");
+            stockInit.stepMicroseconds(200000);
+            const std::string stockInitVfd = stockInit.decodeVfdAscii();
+            check(stockInitVfd.find("INIT") != std::string::npos && stockInitVfd.find("BASIC240") == std::string::npos,
+                  "Stock Kawai Master ROM accepts initDefaultNvram() checksum (displays INIT, not BASIC240)");
+
+            // Hold C2 + E2 + G2 (keys 0, 4, 7 -> 0x2108 == 0x91) across boot to enter factory C+E+G test mode
+            stockInit.setKeyState(0, true);
+            stockInit.setKeyState(4, true);
+            stockInit.setKeyState(7, true);
+            stockInit.reset(false);
+            stockInit.releaseAllKeys();
+            stockInit.stepMicroseconds(200000);
+            // Advance past animated VFD/LED chase (PC=0x3805) to D/A 0V calibration (PC=0x3821)
+            stockInit.setKeyState(0, true);
+            stockInit.stepMicroseconds(40000);
+            stockInit.setKeyState(0, false);
+            stockInit.stepMicroseconds(150000);
+            const std::string cegVfd = stockInit.decodeVfdAscii();
+            std::printf("    Stock ROM C+E+G test mode VFD: '%s'\n", cegVfd.c_str());
+            check(cegVfd.find("D/A") != std::string::npos,
+                  "Stock Kawai Master ROM enters C+E+G factory calibration mode (D/A 0V)");
+        }
+    }
+    if (!hasStockRom) {
+        std::printf("  [skip] roms/sx240mst_stock.bin not present; skipping Stock Master ROM checks\n");
+    }
 
     std::printf("=== SX-240 Hardware Verification finished: %d failures ===\n", gFails);
     return gFails;
