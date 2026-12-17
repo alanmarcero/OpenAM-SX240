@@ -1,6 +1,7 @@
 #include "dsp/AnalogEngine.h"
 #include "dsp/BbdEnsemble.h"
 #include "dsp/Ssm2044Filter.h"
+#include "emu/Pit8253.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -458,6 +459,50 @@ int main() {
         double noiseDiffDb = std::abs(20.0 * std::log10(nRms96 / std::max(1e-9, nRms44)));
         std::printf("    Avalanche Noise RMS: 44.1k=%.4f vs 96k=%.4f (diff=%.2f dB)\n", nRms44, nRms96, noiseDiffDb);
         check(noiseDiffDb < 0.8, "Avalanche noise generator maintains constant RMS across 44.1 kHz .. 96 kHz (< 0.8 dB)");
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Regression checks: SSM2044 extreme drive, BBD overload, Pit8253 ch=3
+    // -------------------------------------------------------------------------
+    {
+        Ssm2044Filter flt;
+        flt.setSampleRate(48000.0);
+        bool ssmExtOk = true;
+        double maxAbs = 0.0;
+        for (int i = 0; i < 4000; ++i) {
+            double u = (i & 1) ? 100.0 : -100.0;
+            double y = flt.process(u, (i % 200) < 100 ? 6000.0 : 18000.0, 4.85);
+            if (!std::isfinite(y) || std::abs(y) > 25.0) ssmExtOk = false;
+            maxAbs = std::max(maxAbs, std::abs(y));
+        }
+        std::printf("    SSM2044 +/-100 extreme alternating drive: maxAbs=%.3f ok=%s\n", maxAbs, ssmExtOk ? "YES" : "NO");
+        check(ssmExtOk, "SSM2044 remains finite and bounded under +/-100 overdrive with clamped Pade fastTanh");
+
+        BbdEnsemble ens;
+        ens.setSampleRate(48000.0);
+        bool bbdExtOk = true;
+        double bbdMax = 0.0, bbdSettledMax = 0.0;
+        for (int i = 0; i < 4000; ++i) {
+            double l = 0.0, r = 0.0;
+            ens.process(1000.0 * std::sin(0.03 * i), true, l, r);
+            if (!std::isfinite(l) || !std::isfinite(r) || std::abs(l) > 1050.0 || std::abs(r) > 1050.0) bbdExtOk = false;
+            bbdMax = std::max({ bbdMax, std::abs(l), std::abs(r) });
+            if (i >= 3000) bbdSettledMax = std::max({ bbdSettledMax, std::abs(l), std::abs(r) });
+        }
+        // Once wetMix settles to 1.0 (dryGain=0.28), wet path must stay bounded (no cubic sign-inversion blowup)
+        if (bbdSettledMax > 350.0) bbdExtOk = false;
+        std::printf("    BBD Ensemble +/-1000 input overload: maxAbs=%.3f settledMax=%.3f ok=%s\n",
+                    bbdMax, bbdSettledMax, bbdExtOk ? "YES" : "NO");
+        check(bbdExtOk, "BBD Ensemble remains finite and bounded under extreme overload");
+
+        Pit8253 pit;
+        pit.reset();
+        pit.write(3, 0x34); // ch 0, lobyte/hibyte, mode 2
+        pit.write(0, 0x00);
+        pit.write(0, 0x00); // reload 0 -> 65536
+        check(pit.divisor(0) == 65536 && pit.divisor(3) == 0 && pit.divisor(-1) == 0
+                  && &pit.channel(3) == &pit.channel(0) && &pit.channel(-1) == &pit.channel(0),
+              "Pit8253 ch=0 0x0000 wraps to 65536 and out-of-range channel access stays in bounds");
     }
 
     std::printf("=== Analog Circuit Verification finished: %d failures ===\n", gFails);

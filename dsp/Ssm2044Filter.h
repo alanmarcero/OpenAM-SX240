@@ -98,10 +98,10 @@ private:
     }
 
     static constexpr inline double fastTanh(double x) {
-        if (x > 3.6) return 1.0;
-        if (x < -3.6) return -1.0;
+        if (x >= 3.0) return 1.0;
+        if (x <= -3.0) return -1.0;
         double x2 = x * x;
-        return x * (27.0 + x2) / (27.0 + 9.0 * x2);
+        return std::clamp(x * (27.0 + x2) / (27.0 + 9.0 * x2), -1.0, 1.0);
     }
 
     inline double stepSubSample(double u, double g, double k) {

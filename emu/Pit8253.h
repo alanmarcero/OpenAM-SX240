@@ -70,12 +70,13 @@ public:
     }
 
     uint32_t divisor(int channel) const {
-        const auto& c = ch_[channel & 3];
+        if (channel < 0 || channel >= 3) return 0;
+        const auto& c = ch_[channel];
         if (!c.loaded) return 0;
         return c.reload == 0 ? 65536u : uint32_t(c.reload);
     }
 
-    const Channel& channel(int idx) const { return ch_[idx & 3]; }
+    const Channel& channel(int idx) const { return ch_[(idx >= 0 && idx < 3) ? idx : 0]; }
     std::array<Channel, 3> saveState() const { return ch_; }
     void loadState(const std::array<Channel, 3>& state) { ch_ = state; }
 
