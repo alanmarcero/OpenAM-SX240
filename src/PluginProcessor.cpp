@@ -660,6 +660,18 @@ void OpenAmSx240Processor::updateLatencyOnMessageThread() {
 
 void OpenAmSx240Processor::releaseResources() {}
 
+void OpenAmSx240Processor::reset() {
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    uiKeys_.fill(false);
+    midiKeys_.fill(false);
+    board_.releaseAllKeys();
+    midiCc_.clearPerformance();
+    safetyLimiter_.reset();
+    midiOutFramer_.reset();
+    const uint8_t panicBytes[9] = { 0xB0, 64, 0, 0xB0, 120, 0, 0xB0, 123, 0 };
+    board_.sendMidiMessage(panicBytes, 9);
+}
+
 bool OpenAmSx240Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()
         && layouts.getMainOutputChannelSet() != juce::AudioChannelSet::mono()) {

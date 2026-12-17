@@ -209,6 +209,8 @@ private:
 
     // Master INT0 scan clock divider
     int int0AccumUs_ = 0;
+    int masterCycleDebt_ = 0;
+    int slaveCycleDebt_ = 0;
 
     // Master display/LED de-glitching latches
     PanelHardwareState panel_{};

@@ -418,6 +418,8 @@ void Sx240Board::reset(bool coldReset) {
     stage24_.fill(0); stage25_.fill(0); stage26_.fill(0); stage27_.fill(0);
     lastDispHighByte_ = 0;
     int0AccumUs_ = 0;
+    masterCycleDebt_ = 0;
+    slaveCycleDebt_ = 0;
     wheelQueue_ = 0;
     wheelPhase_ = 0;
     wheelT0_ = false;
@@ -471,8 +473,13 @@ void Sx240Board::stepMicroseconds(int microseconds) {
     int remaining = microseconds;
     while (remaining > 0) {
         int slice = std::min(remaining, 10);
-        master_.runCycles(slice);
-        slave_.runCycles(slice);
+        // Carry actual 8051 instruction overshoot debt so neither CPU runs fast (~5% on 10 us slices) or drifts.
+        const int mBudget = slice - masterCycleDebt_;
+        if (mBudget > 0) masterCycleDebt_ = master_.runCycles(mBudget) - mBudget;
+        else             masterCycleDebt_ -= slice;
+        const int sBudget = slice - slaveCycleDebt_;
+        if (sBudget > 0) slaveCycleDebt_ = slave_.runCycles(sBudget) - sBudget;
+        else             slaveCycleDebt_ -= slice;
 
         // Update timed momentary button presses
         if (!timedPresses_.empty()) {
@@ -636,6 +643,8 @@ void Sx240Board::loadSnapshot(const MachineSnapshot& s) {
     pitchBendLever_ = s.pitchBendLever;
     pitchBendTarget8_ = s.pitchBendTarget8;
     int0AccumUs_ = s.int0AccumUs;
+    masterCycleDebt_ = 0;
+    slaveCycleDebt_ = 0;
     panel_ = s.panel;
     stage24_ = s.stage24;
     stage25_ = s.stage25;
