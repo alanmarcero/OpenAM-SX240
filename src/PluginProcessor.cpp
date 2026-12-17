@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 namespace {
 
@@ -59,6 +60,22 @@ void copyCStr(char (&dst)[N], const std::string& src) noexcept {
     dst[n] = '\0';
 }
 
+uint8_t toTauntekCcValue(const CcParamDef& p, float v) noexcept {
+    if (p.maxVal == 1) return (v >= 0.5f) ? 99 : 0;
+    return uint8_t(std::clamp(int(std::lround(v)), 0, 99));
+}
+
+bool shouldPulseExtClock(double curPpq, double lastPpq, double ppqPerSample) noexcept {
+    constexpr double kPpqn = 24.0;
+    constexpr double kEps = 1e-9;
+    const double curTicks = curPpq * kPpqn;
+    if (lastPpq < 0.0 || curPpq < lastPpq) {
+        const double frac = curTicks - std::floor(curTicks + kEps);
+        return frac <= ppqPerSample * kPpqn * 1.5;
+    }
+    return std::floor(curTicks + kEps) > std::floor(lastPpq * kPpqn + kEps);
+}
+
 bool base64ToBytes(const juce::String& b64, std::vector<uint8_t>& out) {
     if (b64.isEmpty()) return false;
     juce::MemoryOutputStream mos;
@@ -82,7 +99,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmSx240Processor::create
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
     perfGrp->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "lower_vol", 1 }, "Lower Volume",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f,
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.35f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
     layout.add(std::move(perfGrp));
 
@@ -124,9 +141,11 @@ OpenAmSx240Processor::OpenAmSx240Processor()
                          .getChildFile("OpenAM-SX240")
                          .getChildFile("UserBanks")) {
 
+    activeMappedNote_.fill(-1);
     extSettings_.loadDefaults("OpenAM-SX240");
     rtSettingsBuf_.publish(extSettings_.rt);
     safetyLimiter_.prepare(48000.0);
+    safetyLimiter_.setMode(suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode));
     analog_.setVintageDrift(extSettings_.rt.vintageDrift);
     userBanksRoot_.createDirectory();
     userBanksRoot_.getChildFile("User").createDirectory();
@@ -184,7 +203,6 @@ void OpenAmSx240Processor::autoDiscoverRomsAndPresets() {
     searchDirs.push_back(juce::File::getCurrentWorkingDirectory().getChildFile("roms"));
     searchDirs.push_back(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                              .getChildFile("OpenAM-SX240").getChildFile("roms"));
-    searchDirs.push_back(juce::File("C:\\Users\\Alan\\Development\\OpenAM-SX240\\roms"));
     auto downloads = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
     searchDirs.push_back(downloads);
 
@@ -276,6 +294,7 @@ bool OpenAmSx240Processor::loadRomsFromFiles(const juce::File& masterFile, const
                         ? FirmwareVariant::Stock : FirmwareVariant::Tauntek;
         board_.loadRoms(useM.data(), useM.size(), slaveRom_.data(), slaveRom_.size());
         analog_.reset();
+        clearKeyTrackingLocked();
         romSha256_ = suite::sha256Hex(useM.data(), useM.size());
         romCrc32_ = juce::String::formatted("0x%08X", suite::crc32(useM.data(), useM.size())).toStdString();
         statusText_ = (activeFirmware_ == FirmwareVariant::Tauntek)
@@ -292,6 +311,7 @@ bool OpenAmSx240Processor::loadSysexFile(const juce::File& syxFile) {
     bool ok = board_.loadSysexFileToNvram(syxFile.getFullPathName().toStdString());
     if (ok) {
         if (board_.isReady()) board_.reset(false);
+        clearKeyTrackingLocked();
         statusText_ = "LOADED SYSEX: " + syxFile.getFileName().toStdString();
         publishUiSnapshotLocked();
         updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
@@ -310,32 +330,10 @@ bool OpenAmSx240Processor::savePatchesSysexFile(const juce::File& outFile) {
     return outFile.replaceWithData(syx.data(), syx.size());
 }
 
-void OpenAmSx240Processor::parameterChanged(const juce::String& parameterID, float newValue) {
+void OpenAmSx240Processor::parameterChanged(const juce::String&, float) {
     if (restoringState_.load(std::memory_order_acquire))
         return;
     patchDirty_.store(true, std::memory_order_relaxed);
-    if (parameterID == "master_vol" || parameterID == "lower_vol") {
-        std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
-        if (lock.owns_lock()) {
-            if (parameterID == "master_vol") analog_.setMasterVolume(newValue);
-            else analog_.setLowerVolume(newValue);
-            publishUiSnapshotLocked();
-        }
-        return;
-    }
-    for (const auto& p : kCcParams) {
-        if (parameterID == p.id) {
-            uint8_t val = (p.maxVal == 1) ? (newValue >= 0.5f ? 99 : 0)
-                                          : uint8_t(std::clamp(int(std::lround(newValue)), 0, 99));
-            UiCmd cmd;
-            cmd.type = CmdType::QueuedCcMsg;
-            cmd.arg1 = p.cc;
-            cmd.arg2 = val;
-            cmd.arg3 = 0;
-            uiCmdFifo_.push(cmd);
-            break;
-        }
-    }
 }
 
 void OpenAmSx240Processor::applyModWheelLocked(float val) {
@@ -345,6 +343,16 @@ void OpenAmSx240Processor::applyModWheelLocked(float val) {
         modWheelEngagedLfo_ = engage;
         board_.setPanelButton(2, 7, engage);
     }
+}
+
+bool OpenAmSx240Processor::pushUiCmd(const UiCmd& cmd) {
+    std::lock_guard<std::mutex> lock(uiCmdPushMutex_);
+    return uiCmdFifo_.push(cmd);
+}
+
+void OpenAmSx240Processor::clearCcQueueLocked() noexcept {
+    ccHead_ = ccTail_ = ccCount_ = 0;
+    ccCooldownUs_ = 0;
 }
 
 void OpenAmSx240Processor::enqueuePacedCcLocked(uint8_t cc, uint8_t value, uint8_t channel) {
@@ -375,6 +383,110 @@ void OpenAmSx240Processor::pushButtonStepLocked(const ButtonStep& step) {
     ++btnSeqCount_;
 }
 
+void OpenAmSx240Processor::releaseButtonSeqLocked() {
+    clearButtonSeqLocked();
+    if (seqHolding_ && seqCurRow_ >= 0 && seqCurBit_ >= 0) {
+        board_.setPanelButton(seqCurRow_, seqCurBit_, false);
+    }
+    seqHolding_ = false;
+    seqWaitUs_ = 0;
+}
+
+void OpenAmSx240Processor::queueProgramSelectStepsLocked(int prog0to47) {
+    const int p = std::clamp(prog0to47, 0, 47);
+    clearButtonSeqLocked();
+    pushButtonStepLocked({ 3, 7 - (p / 8), 32000, 28000 });
+    pushButtonStepLocked({ 4, 7 - (p % 8), 32000, 20000 });
+}
+
+void OpenAmSx240Processor::clearKeyTrackingLocked() noexcept {
+    uiKeys_.fill(false);
+    midiKeys_.fill(false);
+    activeMappedNote_.fill(-1);
+    midiKeyCount_.fill(0);
+}
+
+void OpenAmSx240Processor::releaseMappedKeyLocked(int mappedNote) noexcept {
+    const int k = mappedNote - 36;
+    if (k < 0 || k >= 61) return;
+    if (midiKeyCount_[size_t(k)] > 0) --midiKeyCount_[size_t(k)];
+    midiKeys_[size_t(k)] = (midiKeyCount_[size_t(k)] > 0);
+}
+
+void OpenAmSx240Processor::performAllNotesOffLocked(bool silenceAudio, bool restoreRelease, bool clearBtnSeq) {
+    clearKeyTrackingLocked();
+    board_.releaseAllKeys();
+    board_.clearMidiHeldNotes(silenceAudio);
+    const uint8_t status = uint8_t(0xB0 | (board_.activeMidiChannel() & 0x0F));
+    // Prepend no-op CC 120=0 (Tauntek 0x0A70 omits stock ROM's JNB 0x2E.7 guard and re-runs
+    // XRAM 0x00F1 with value 0) and send CC 64=127 after so CC 123 cannot re-trigger CC 64=0.
+    const uint8_t anoMsg[6] = { status, 120, 0, status, 123, 0 };
+    board_.sendMidiMessage(anoMsg, sizeof(anoMsg));
+    if (restoreRelease) {
+        // SX-240 0x0F97: CC 64 == 0 clamps release <= 20; 1..127 restores full release.
+        const uint8_t relMsg[3] = { status, 64, 127 };
+        board_.sendMidiMessage(relMsg, 3);
+    }
+    if (silenceAudio) {
+        analog_.reset();
+        safetyLimiter_.reset();
+    }
+    if (clearBtnSeq) {
+        releaseButtonSeqLocked();
+    }
+}
+
+void OpenAmSx240Processor::refreshLastRtParamsLocked() {
+    lastRtParams_[0] = midiCc_.valueFor("master_vol");
+    lastRtParams_[1] = midiCc_.valueFor("lower_vol");
+    analog_.setMasterVolume(lastRtParams_[0]);
+    analog_.setLowerVolume(lastRtParams_[1]);
+    for (size_t i = 0; i < kNumCcParams; ++i) {
+        lastRtParams_[2 + i] = midiCc_.valueFor(kCcParams[i].id);
+    }
+}
+
+void OpenAmSx240Processor::deferMidiBuffer(const juce::MidiBuffer& midiMessages) noexcept {
+    for (const auto meta : midiMessages) {
+        const uint8_t* raw = meta.data;
+        const int sz = meta.numBytes;
+        if (raw == nullptr || sz <= 0) continue;
+        if (sz <= 3) {
+            if (deferredMidiCount_ == kDeferredMidiCap) {
+                deferredMidiHead_ = (deferredMidiHead_ + 1) % kDeferredMidiCap;
+                --deferredMidiCount_;
+            }
+            auto& slot = deferredMidi_[deferredMidiTail_];
+            slot.size = uint8_t(sz);
+            for (int k = 0; k < sz; ++k) slot.data[size_t(k)] = raw[k];
+            deferredMidiTail_ = (deferredMidiTail_ + 1) % kDeferredMidiCap;
+            ++deferredMidiCount_;
+            continue;
+        }
+        const size_t usz = size_t(sz);
+        if (deferredSysexLen_ + usz <= kDeferredSysexCap) {
+            std::memcpy(deferredSysex_.data() + deferredSysexLen_, raw, usz);
+            deferredSysexLen_ += usz;
+        }
+    }
+}
+
+void OpenAmSx240Processor::drainDeferredMidiLocked(const suite::RtSettings& rt) {
+    while (deferredMidiCount_ > 0) {
+        const auto m = deferredMidi_[deferredMidiHead_];
+        deferredMidiHead_ = (deferredMidiHead_ + 1) % kDeferredMidiCap;
+        --deferredMidiCount_;
+        if (m.size > 0 && m.size <= 3) {
+            handleMidiMessageLocked(juce::MidiMessage(m.data.data(), int(m.size)), rt);
+        }
+    }
+    if (deferredSysexLen_ > 0) {
+        board_.sendMidiMessage(deferredSysex_.data(), deferredSysexLen_);
+        deferredSysexLen_ = 0;
+        lastSession_.markDirty();
+    }
+}
+
 void OpenAmSx240Processor::drainUiCommandsLocked() {
     UiCmd cmd;
     while (uiCmdFifo_.pop(cmd)) {
@@ -393,7 +505,6 @@ void OpenAmSx240Processor::drainUiCommandsLocked() {
                 break;
             case CmdType::ModWheel:
                 applyModWheelLocked(cmd.farg);
-                enqueuePacedCcLocked(1, uint8_t(std::lround(std::clamp(cmd.farg, 0.0f, 1.0f) * 127.0f)), 0);
                 break;
             case CmdType::KeyState:
                 if (cmd.arg1 >= 0 && cmd.arg1 < 61) {
@@ -448,26 +559,17 @@ void OpenAmSx240Processor::drainUiCommandsLocked() {
                 const int p = std::clamp(cmd.arg1, 0, 47);
                 currentProgram_.store(p, std::memory_order_relaxed);
                 midiCc_.clearPerformance();
-                const int bank = p / 8;
-                const int num = p % 8;
-                clearButtonSeqLocked();
-                pushButtonStepLocked({ 3, 7 - bank, 32000, 28000 });
-                pushButtonStepLocked({ 4, 7 - num,  32000, 20000 });
+                queueProgramSelectStepsLocked(p);
                 break;
             }
             case CmdType::QueuedCcMsg:
                 enqueuePacedCcLocked(uint8_t(cmd.arg1 & 0x7F), uint8_t(cmd.arg2 & 0x7F), uint8_t(cmd.arg3 & 0x0F));
                 break;
-            case CmdType::Panic: {
-                uiKeys_.fill(false);
-                midiKeys_.fill(false);
-                board_.releaseAllKeys();
+            case CmdType::Panic:
                 midiCc_.clearPerformance();
-                safetyLimiter_.reset();
-                const uint8_t panicBytes[6] = { 0xB0, 120, 0, 0xB0, 123, 0 };
-                board_.sendMidiMessage(panicBytes, 6);
+                clearCcQueueLocked();
+                performAllNotesOffLocked(true, true, false);
                 break;
-            }
             case CmdType::CopyUpperToLower:
                 board_.copyUpperToLower();
                 break;
@@ -495,14 +597,12 @@ void OpenAmSx240Processor::syncChangedApvtsRtLocked() {
         lastRtParams_[1] = lv;
         analog_.setLowerVolume(lv);
     }
+    const uint8_t ch = board_.activeMidiChannel();
     for (size_t i = 0; i < kNumCcParams; ++i) {
         const float v = midiCc_.valueFor(kCcParams[i].id);
         if (std::fabs(v - lastRtParams_[2 + i]) > 0.25f) {
             lastRtParams_[2 + i] = v;
-            const uint8_t ccVal = (kCcParams[i].maxVal == 1)
-                ? (v >= 0.5f ? 99 : 0)
-                : uint8_t(std::clamp(int(std::lround(v)), 0, 99));
-            enqueuePacedCcLocked(kCcParams[i].cc, ccVal, 0);
+            enqueuePacedCcLocked(kCcParams[i].cc, toTauntekCcValue(kCcParams[i], v), ch);
         }
     }
 }
@@ -515,6 +615,11 @@ void OpenAmSx240Processor::pumpDeferredActionsLocked(int stepUs, bool turboMidi)
         const auto q = ccRing_[ccHead_];
         ccHead_ = (ccHead_ + 1) % kCcCap;
         --ccCount_;
+        if (q.cc >= 122) {
+            // Guard CC 122/124-127 against Tauntek 0x0A70 re-executing prior CC in XRAM 0x00F1.
+            const uint8_t guard[3] = { q.status, 120, 0 };
+            board_.sendMidiMessage(guard, 3);
+        }
         const uint8_t msg[3] = { q.status, q.cc, q.val };
         board_.sendMidiMessage(msg, 3);
         ccCooldownUs_ = turboMidi ? 2400 : 4500;
@@ -554,21 +659,20 @@ void OpenAmSx240Processor::handleMidiMessageLocked(const juce::MidiMessage& msg,
     if (msg.isController() && sz >= 3) {
         const int cc = msg.getControllerNumber();
         const int val = msg.getControllerValue();
-        // Phase 0: Intercept CC 120 (All Sound Off) & CC 123 (All Notes Off) IMMEDIATELY — never pace through ccQueue_!
+        // Phase 0: Intercept CC 120 (All Sound Off) & CC 123 (All Notes Off) IMMEDIATELY — never pace through ccRing_!
         if (cc == 120 || cc == 123) {
-            midiKeys_.fill(false);
-            uiKeys_.fill(false);
-            board_.releaseAllKeys();
-            if (cc == 120) safetyLimiter_.reset();
-            board_.sendMidiMessage(raw, size_t(sz));
+            performAllNotesOffLocked(cc == 120, false, false);
             return;
         }
         // Phase 0: CC 121 Reset All Controllers
         if (cc == 121) {
+            clearCcQueueLocked();
             board_.setPitchBendLever(0.0f);
             applyModWheelLocked(0.0f);
             midiCc_.clearPerformance();
-            board_.sendMidiMessage(raw, size_t(sz));
+            refreshLastRtParamsLocked();
+            const uint8_t relMsg[3] = { uint8_t(0xB0 | (board_.activeMidiChannel() & 0x0F)), 64, 127 };
+            board_.sendMidiMessage(relMsg, 3);
             return;
         }
         // Evaluate user MIDI CC mapping before built-in CC routing
@@ -579,9 +683,13 @@ void OpenAmSx240Processor::handleMidiMessageLocked(const juce::MidiMessage& msg,
         }
         if (cc == 1) {
             applyModWheelLocked(float(val) / 127.0f);
+            return;
         }
-        if (cc == 64 && rt.sustainInverted) {
-            enqueuePacedCcLocked(64, uint8_t(127 - val), uint8_t(raw[0] & 0x0F));
+        if (cc == 64) {
+            const int clampedVal = std::clamp(val, 0, 127);
+            const uint8_t susVal = rt.sustainInverted ? uint8_t(127 - clampedVal) : uint8_t(clampedVal);
+            const uint8_t susMsg[3] = { raw[0], 64, susVal };
+            board_.sendMidiMessage(susMsg, 3);
             lastSession_.markDirty();
             return;
         }
@@ -600,21 +708,43 @@ void OpenAmSx240Processor::handleMidiMessageLocked(const juce::MidiMessage& msg,
     }
 
     if (msg.isNoteOn()) {
-        const int note = suite::applyScaleLock(msg.getNoteNumber(), rt.scaleLockRoot,
+        const int ch = int(raw[0] & 0x0F);
+        const int rawNote = std::clamp(msg.getNoteNumber(), 0, 127);
+        const size_t idx = size_t(ch * 128 + rawNote);
+        const int prevMapped = activeMappedNote_[idx];
+        if (prevMapped >= 0) {
+            releaseMappedKeyLocked(prevMapped);
+            const uint8_t offNb[3] = { uint8_t(0x80 | ch), uint8_t(prevMapped & 0x7F), 0 };
+            board_.sendMidiMessage(offNb, 3);
+            activeMappedNote_[idx] = -1;
+        }
+        const int note = suite::applyScaleLock(rawNote, rt.scaleLockRoot,
                                                static_cast<suite::ScaleLockType>(rt.scaleLockType));
         const uint8_t vel = uint8_t(suite::shapeVelocity127(msg.getVelocity(), rt.velocityCurve));
-        const int k = note - 36;
-        if (k >= 0 && k < 61) midiKeys_[size_t(k)] = (vel > 0);
+        if (vel > 0) {
+            activeMappedNote_[idx] = int8_t(note);
+            const int k = note - 36;
+            if (k >= 0 && k < 61) {
+                if (midiKeyCount_[size_t(k)] < 255) ++midiKeyCount_[size_t(k)];
+                midiKeys_[size_t(k)] = true;
+            }
+        }
         const uint8_t nb[3] = { raw[0], uint8_t(note & 0x7F), vel };
         board_.sendMidiMessage(nb, 3);
         return;
     }
 
     if (msg.isNoteOff(true)) {
-        const int note = suite::applyScaleLock(msg.getNoteNumber(), rt.scaleLockRoot,
-                                               static_cast<suite::ScaleLockType>(rt.scaleLockType));
-        const int k = note - 36;
-        if (k >= 0 && k < 61) midiKeys_[size_t(k)] = false;
+        const int ch = int(raw[0] & 0x0F);
+        const int rawNote = std::clamp(msg.getNoteNumber(), 0, 127);
+        const size_t idx = size_t(ch * 128 + rawNote);
+        const int stored = activeMappedNote_[idx];
+        const int note = (stored >= 0)
+            ? stored
+            : suite::applyScaleLock(rawNote, rt.scaleLockRoot,
+                                    static_cast<suite::ScaleLockType>(rt.scaleLockType));
+        activeMappedNote_[idx] = -1;
+        if (stored >= 0) releaseMappedKeyLocked(stored);
         const uint8_t nb[3] = { raw[0], uint8_t(note & 0x7F), sz >= 3 ? raw[2] : uint8_t(0) };
         board_.sendMidiMessage(nb, 3);
         return;
@@ -664,14 +794,10 @@ void OpenAmSx240Processor::releaseResources() {}
 
 void OpenAmSx240Processor::reset() {
     std::lock_guard<std::mutex> lock(boardMutex_);
-    uiKeys_.fill(false);
-    midiKeys_.fill(false);
-    board_.releaseAllKeys();
     midiCc_.clearPerformance();
-    safetyLimiter_.reset();
+    clearCcQueueLocked();
     midiOutFramer_.reset();
-    const uint8_t panicBytes[9] = { 0xB0, 64, 0, 0xB0, 120, 0, 0xB0, 123, 0 };
-    board_.sendMidiMessage(panicBytes, 9);
+    performAllNotesOffLocked(true, true, true);
 }
 
 bool OpenAmSx240Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -735,11 +861,13 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
 
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
     if (!lock.owns_lock()) {
+        deferMidiBuffer(midiMessages);
         midiMessages.clear();
         return;
     }
 
     analog_.setVintageDrift(rt.vintageDrift);
+    drainDeferredMidiLocked(rt);
     drainUiCommandsLocked();
     syncChangedApvtsRtLocked();
 
@@ -753,34 +881,46 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         return;
     }
 
+    bool hasHostClock = false;
+    double blockPpqStart = 0.0;
+    double ppqPerSample = 0.0;
     if (hostClockSync_) {
         if (auto* ph = getPlayHead()) {
-            if (auto pos = ph->getPosition()) {
+            if (const auto pos = ph->getPosition()) {
                 if (pos->getIsPlaying()) {
-                    if (auto ppq = pos->getPpqPosition()) {
-                        const double step = std::floor(*ppq * 4.0);
-                        if (lastPpq_ >= 0.0 && step > std::floor(lastPpq_ * 4.0)) {
-                            board_.pulseExtClock();
-                        }
-                        lastPpq_ = *ppq;
+                    if (const auto ppq = pos->getPpqPosition()) {
+                        const auto bpmOpt = pos->getBpm();
+                        const double rawBpm = bpmOpt ? *bpmOpt : 120.0;
+                        const double bpm = std::isfinite(rawBpm) ? std::max(1.0, rawBpm) : 120.0;
+                        blockPpqStart = *ppq;
+                        ppqPerSample = (bpm / 60.0) / sampleRate_;
+                        hasHostClock = true;
                     }
-                } else {
-                    lastPpq_ = -1.0;
                 }
             }
         }
     }
+    if (!hasHostClock) {
+        lastPpq_ = -1.0;
+    }
 
     auto midiIt = midiMessages.begin();
     const double clockScale = std::clamp(double(rt.dspClockPercent) / 100.0, 0.5, 1.5);
+    analog_.setDcoClockScale(clockScale);
     const double usPerSample = (1000000.0 / sampleRate_) * clockScale;
-    sx240::VoiceBoardState hw = board_.getVoiceBoardState();
-    int hwRefreshDecim = 0;
 
     for (int i = 0; i < numSamples; ++i) {
         while (midiIt != midiMessages.end() && (*midiIt).samplePosition <= i) {
             handleMidiMessageLocked((*midiIt).getMessage(), rt);
             ++midiIt;
+        }
+
+        if (hasHostClock) {
+            const double curPpq = blockPpqStart + double(i) * ppqPerSample;
+            if (shouldPulseExtClock(curPpq, lastPpq_, ppqPerSample)) {
+                board_.pulseExtClock();
+            }
+            lastPpq_ = curPpq;
         }
 
         usAccum_ += usPerSample;
@@ -791,9 +931,7 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
             usAccum_ -= double(stepUs);
         }
 
-        if ((hwRefreshDecim++ & 3) == 0) {
-            hw = board_.getVoiceBoardState();
-        }
+        const sx240::VoiceBoardState hw = board_.getVoiceBoardState();
 
         float l = 0.0f, r = 0.0f, uS = 0.0f, lS = 0.0f;
         analog_.processSampleMulti(hw, l, r, upperL ? &uS : nullptr, lowerL ? &lS : nullptr);
@@ -811,6 +949,11 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
             scopeR_[size_t(scopePos_)] = r;
             scopePos_ = (scopePos_ + 1) & 127;
         }
+    }
+
+    while (midiIt != midiMessages.end()) {
+        handleMidiMessageLocked((*midiIt).getMessage(), rt);
+        ++midiIt;
     }
 
     // Run SafetyLimiter (master volume dB + limiter), metronome, and WAV tap on BOTH stereo and mono tracks!
@@ -842,11 +985,16 @@ void OpenAmSx240Processor::setCurrentProgram(int index) {
 }
 
 const juce::String OpenAmSx240Processor::getProgramName(int index) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
     const int p = std::clamp(index, 0, 47);
     const char bank = char('A' + (p / 8));
     const int num = (p % 8) + 1;
-    return juce::String::formatted("%c-%d %s", bank, num, board_.readNvramPatchName(p).c_str());
+    std::array<char, 9> name{};
+    {
+        std::lock_guard<std::mutex> lock(patchNamesReadMutex_);
+        name = patchNamesBuf_.read().names[size_t(p)];
+    }
+    name[8] = '\0';
+    return juce::String::formatted("%c-%d %s", bank, num, name.data());
 }
 
 void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
@@ -861,9 +1009,17 @@ void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
     if (auto extXml = extSettings_.toXml()) root.addChild(juce::ValueTree::fromXml(*extXml), -1, nullptr);
     if (auto abXml = abSlots_.toXml()) root.addChild(juce::ValueTree::fromXml(*abXml), -1, nullptr);
 
+    int fw = 0;
+    double masterVol = 0.85;
+    bool memProtect = true;
+    bool clkSync = false;
+    std::string tauntekPath, stockPath, slavePath;
+    std::array<uint8_t, 8192> nv{};
+    std::unique_ptr<sx240::Sx240Board::MachineSnapshot> snap;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         drainUiCommandsLocked();
+        syncChangedApvtsRtLocked();
         if (board_.isReady() && (btnSeqCount_ > 0 || seqHolding_ || ccCount_ > 0)) {
             int remainUs = 250000;
             while (remainUs > 0 && (btnSeqCount_ > 0 || seqHolding_ || ccCount_ > 0)) {
@@ -875,20 +1031,29 @@ void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
             for (int i = 0; i < 20; ++i) board_.stepMicroseconds(1000);
         }
 
-        root.setProperty("firmware", int(activeFirmware_), nullptr);
-        root.setProperty("masterVol", double(analog_.masterVolume()), nullptr);
-        root.setProperty("memProtect", board_.isMemoryProtectReleased(), nullptr);
-        root.setProperty("hostClockSync", hostClockSync_, nullptr);
-        root.setProperty("tauntekRomPath", juce::String(tauntekRomPath_), nullptr);
-        root.setProperty("stockRomPath", juce::String(stockRomPath_), nullptr);
-        root.setProperty("slaveRomPath", juce::String(slaveRomPath_), nullptr);
-
-        const auto& nv = board_.nvram();
-        root.setProperty("nvramB64", juce::Base64::toBase64(nv.data(), nv.size()), nullptr);
+        fw = int(activeFirmware_);
+        masterVol = double(analog_.masterVolume());
+        memProtect = board_.isMemoryProtectReleased();
+        clkSync = hostClockSync_;
+        tauntekPath = tauntekRomPath_;
+        stockPath = stockRomPath_;
+        slavePath = slaveRomPath_;
+        nv = board_.nvram();
         if (board_.isReady()) {
-            const auto snap = board_.saveSnapshot();
-            root.setProperty("machineSnapB64", juce::Base64::toBase64(&snap, sizeof(snap)), nullptr);
+            snap = std::make_unique<sx240::Sx240Board::MachineSnapshot>(board_.saveSnapshot());
         }
+    }
+
+    root.setProperty("firmware", fw, nullptr);
+    root.setProperty("masterVol", masterVol, nullptr);
+    root.setProperty("memProtect", memProtect, nullptr);
+    root.setProperty("hostClockSync", clkSync, nullptr);
+    root.setProperty("tauntekRomPath", juce::String(tauntekPath), nullptr);
+    root.setProperty("stockRomPath", juce::String(stockPath), nullptr);
+    root.setProperty("slaveRomPath", juce::String(slavePath), nullptr);
+    root.setProperty("nvramB64", juce::Base64::toBase64(nv.data(), nv.size()), nullptr);
+    if (snap) {
+        root.setProperty("machineSnapB64", juce::Base64::toBase64(snap.get(), sizeof(*snap)), nullptr);
     }
 
     if (auto xml = root.createXml()) {
@@ -899,6 +1064,24 @@ void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
 void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes) {
     if (lastSession_.shouldIgnoreIncomingState()) return;
     if (!data || sizeInBytes < 12) return;
+
+    auto restoreBoardLocked = [this](int fw, const sx240::Sx240Board::MachineSnapshot* snapPtr) {
+        const FirmwareVariant targetFw = (fw == 1 && !stockMasterRom_.empty())
+                                       ? FirmwareVariant::Stock : FirmwareVariant::Tauntek;
+        const auto& mRom = (targetFw == FirmwareVariant::Stock) ? stockMasterRom_ : tauntekMasterRom_;
+        if (mRom.empty() || slaveRom_.empty()) return;
+        const bool needRom = !board_.isReady() || activeFirmware_ != targetFw;
+        if (snapPtr != nullptr && !needRom) {
+            board_.loadSnapshot(*snapPtr);
+            return;
+        }
+        activeFirmware_ = targetFw;
+        if (snapPtr != nullptr) {
+            board_.loadRomsWithSnapshot(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size(), *snapPtr);
+            return;
+        }
+        board_.loadRoms(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size());
+    };
 
     // 1. Clean v3 XML state (<OpenSX240State>)
     if (auto xml = getXmlFromBinary(data, sizeInBytes)) {
@@ -971,53 +1154,28 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
                 base64ToBytes(root.getProperty("machineSnapB64", "").toString(), snapBytes);
                 const bool hasSnap = (snapBytes.size() == sizeof(sx240::Sx240Board::MachineSnapshot));
                 const int fw = int(root.getProperty("firmware", 0));
-                const float vol = float(double(root.getProperty("masterVol", 0.85)));
                 const bool memRel = bool(root.getProperty("memProtect", true));
                 const bool clkSync = bool(root.getProperty("hostClockSync", false));
                 const int restoredProgram = std::clamp<int>(root.getProperty("program", 0), 0, 47);
 
                 std::lock_guard<std::mutex> lock(boardMutex_);
-                ccHead_ = ccTail_ = ccCount_ = 0;
-                ccCooldownUs_ = 0;
-                clearButtonSeqLocked();
-                seqWaitUs_ = 0;
-                seqHolding_ = false;
-                uiKeys_.fill(false);
-                midiKeys_.fill(false);
+                clearCcQueueLocked();
+                releaseButtonSeqLocked();
+                clearKeyTrackingLocked();
 
                 currentProgram_.store(restoredProgram, std::memory_order_relaxed);
                 if (nvBytes.size() == 8192) board_.setNvram(nvBytes.data(), nvBytes.size());
                 board_.setMemoryProtectRelease(memRel);
                 analog_.reset();
-                analog_.setMasterVolume(vol);
-                if (auto* mv = apvts_.getRawParameterValue("master_vol")) {
-                    lastRtParams_[0] = mv->load();
-                    analog_.setMasterVolume(lastRtParams_[0]);
-                }
-                if (auto* lv = apvts_.getRawParameterValue("lower_vol")) {
-                    lastRtParams_[1] = lv->load();
-                    analog_.setLowerVolume(lastRtParams_[1]);
-                }
-                for (size_t i = 0; i < kNumCcParams; ++i) {
-                    lastRtParams_[2 + i] = apvts_.getRawParameterValue(kCcParams[i].id)->load();
-                }
+                refreshLastRtParamsLocked();
                 hostClockSync_ = clkSync;
 
-                FirmwareVariant targetFw = (fw == 1 && !stockMasterRom_.empty())
-                                         ? FirmwareVariant::Stock : FirmwareVariant::Tauntek;
-                const auto& mRom = (targetFw == FirmwareVariant::Stock && !stockMasterRom_.empty())
-                                 ? stockMasterRom_ : tauntekMasterRom_;
-                if (!mRom.empty() && !slaveRom_.empty()) {
-                    if (!board_.isReady() || activeFirmware_ != targetFw || !hasSnap) {
-                        activeFirmware_ = targetFw;
-                        board_.loadRoms(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size());
-                    }
-                    if (hasSnap && board_.isReady()) {
-                        sx240::Sx240Board::MachineSnapshot snap{};
-                        std::memcpy(&snap, snapBytes.data(), sizeof(snap));
-                        board_.loadSnapshot(snap);
-                    }
+                std::unique_ptr<sx240::Sx240Board::MachineSnapshot> snap;
+                if (hasSnap) {
+                    snap = std::make_unique<sx240::Sx240Board::MachineSnapshot>();
+                    std::memcpy(snap.get(), snapBytes.data(), sizeof(*snap));
                 }
+                restoreBoardLocked(fw, snap.get());
                 publishUiSnapshotLocked();
             }
             patchDirty_.store(false, std::memory_order_relaxed);
@@ -1045,17 +1203,18 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
     int restoredProgram = 0;
     juce::String apvtsXmlStr;
     bool hasSnap = false;
-    sx240::Sx240Board::MachineSnapshot snap{};
+    std::unique_ptr<sx240::Sx240Board::MachineSnapshot> snap;
     if (ver >= kStateVersionV2 && !in.isExhausted()) {
         restoredProgram = std::clamp(in.readInt(), 0, 47);
         apvtsXmlStr = in.readString();
-        hasSnap = in.readBool();
-        if (hasSnap) {
+        if (in.readBool()) {
             const int snapSize = in.readInt();
-            if (snapSize == int(sizeof(snap)) && in.read(&snap, sizeof(snap)) == int(sizeof(snap))) {
-                hasSnap = true;
-            } else {
-                hasSnap = false;
+            if (snapSize == int(sizeof(sx240::Sx240Board::MachineSnapshot))) {
+                auto tmp = std::make_unique<sx240::Sx240Board::MachineSnapshot>();
+                if (in.read(tmp.get(), int(sizeof(*tmp))) == int(sizeof(*tmp))) {
+                    snap = std::move(tmp);
+                    hasSnap = true;
+                }
             }
         }
     }
@@ -1086,41 +1245,22 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
         restoringState_.store(false, std::memory_order_release);
 
         std::lock_guard<std::mutex> lock(boardMutex_);
-        ccHead_ = ccTail_ = ccCount_ = 0;
-        ccCooldownUs_ = 0;
-        clearButtonSeqLocked();
-        seqWaitUs_ = 0;
-        seqHolding_ = false;
-        uiKeys_.fill(false);
-        midiKeys_.fill(false);
+        clearCcQueueLocked();
+        releaseButtonSeqLocked();
+        clearKeyTrackingLocked();
+        midiCc_.clearPerformance();
 
         currentProgram_.store(restoredProgram, std::memory_order_relaxed);
         board_.setNvram(nv.data(), nv.size());
         board_.setMemoryProtectRelease(memRel);
         analog_.reset();
-        if (prevLock) {
-            if (auto* mv = apvts_.getRawParameterValue("master_vol"))
-                analog_.setMasterVolume(mv->load());
-        } else {
+        refreshLastRtParamsLocked();
+        if (!prevLock && apvtsXmlStr.isEmpty()) {
             analog_.setMasterVolume(vol);
         }
-        if (auto* lv = apvts_.getRawParameterValue("lower_vol"))
-            analog_.setLowerVolume(lv->load());
         hostClockSync_ = clkSync;
 
-        FirmwareVariant targetFw = (fw == 1 && !stockMasterRom_.empty())
-                                 ? FirmwareVariant::Stock : FirmwareVariant::Tauntek;
-        const auto& mRom = (targetFw == FirmwareVariant::Stock && !stockMasterRom_.empty())
-                         ? stockMasterRom_ : tauntekMasterRom_;
-        if (!mRom.empty() && !slaveRom_.empty()) {
-            if (!board_.isReady() || activeFirmware_ != targetFw || !hasSnap) {
-                activeFirmware_ = targetFw;
-                board_.loadRoms(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size());
-            }
-            if (hasSnap && board_.isReady()) {
-                board_.loadSnapshot(snap);
-            }
-        }
+        restoreBoardLocked(fw, hasSnap ? snap.get() : nullptr);
         publishUiSnapshotLocked();
     }
     lastSession_.onExternalStateRestored();
@@ -1132,7 +1272,7 @@ void OpenAmSx240Processor::uiSetPanelButton(int row, int bit, bool pressed) {
     cmd.arg1 = row;
     cmd.arg2 = bit;
     cmd.arg3 = pressed ? 1 : 0;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
     if (!pressed) {
         updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
         lastSession_.markDirty();
@@ -1145,7 +1285,7 @@ void OpenAmSx240Processor::uiPressPanelButton(int row, int bit, int holdMs) {
     cmd.arg1 = row;
     cmd.arg2 = bit;
     cmd.arg3 = holdMs;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -1154,7 +1294,7 @@ void OpenAmSx240Processor::uiQueueWheel(int steps) {
     UiCmd cmd;
     cmd.type = CmdType::WheelDelta;
     cmd.arg1 = steps;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -1163,14 +1303,14 @@ void OpenAmSx240Processor::uiSetPitchBendLever(float val) {
     UiCmd cmd;
     cmd.type = CmdType::PitchBend;
     cmd.farg = std::clamp(val, -1.0f, 1.0f);
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void OpenAmSx240Processor::uiSetModWheel(float val) {
     UiCmd cmd;
     cmd.type = CmdType::ModWheel;
     cmd.farg = std::clamp(val, 0.0f, 1.0f);
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void OpenAmSx240Processor::uiSetKey(int key0to60, bool down) {
@@ -1179,14 +1319,14 @@ void OpenAmSx240Processor::uiSetKey(int key0to60, bool down) {
     cmd.type = CmdType::KeyState;
     cmd.arg1 = key0to60;
     cmd.arg2 = down ? 1 : 0;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void OpenAmSx240Processor::uiSetMemoryProtectRelease(bool writeEnabled) {
     UiCmd cmd;
     cmd.type = CmdType::MemProtect;
     cmd.arg1 = writeEnabled ? 1 : 0;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -1195,7 +1335,7 @@ void OpenAmSx240Processor::uiSetHostClockSync(bool enabled) {
     UiCmd cmd;
     cmd.type = CmdType::HostClockSync;
     cmd.arg1 = enabled ? 1 : 0;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
     updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -1218,7 +1358,7 @@ void OpenAmSx240Processor::uiSelectProgram(int prog0to47) {
     UiCmd cmd;
     cmd.type = CmdType::ProgramChange;
     cmd.arg1 = prog0to47;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
     updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -1228,7 +1368,7 @@ void OpenAmSx240Processor::uiSelectParamMatrixCell(int targetIdx0to41) {
     UiCmd cmd;
     cmd.type = CmdType::ParamCell;
     cmd.arg1 = targetIdx0to41;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void OpenAmSx240Processor::uiSwitchFirmware(FirmwareVariant variant) {
@@ -1239,6 +1379,7 @@ void OpenAmSx240Processor::uiSwitchFirmware(FirmwareVariant variant) {
         activeFirmware_ = variant;
         board_.loadRoms(mRom.data(), mRom.size(), slaveRom_.data(), slaveRom_.size());
         analog_.reset();
+        clearKeyTrackingLocked();
         romSha256_ = suite::sha256Hex(mRom.data(), mRom.size());
         romCrc32_ = juce::String::formatted("0x%08X", suite::crc32(mRom.data(), mRom.size())).toStdString();
         statusText_ = (activeFirmware_ == FirmwareVariant::Tauntek)
@@ -1256,6 +1397,7 @@ void OpenAmSx240Processor::uiReboot(bool coldReset) {
         if (board_.isReady()) {
             board_.reset(coldReset);
             analog_.reset();
+            clearKeyTrackingLocked();
             publishUiSnapshotLocked();
         }
     }
@@ -1266,13 +1408,13 @@ void OpenAmSx240Processor::uiReboot(bool coldReset) {
 void OpenAmSx240Processor::allNotesOff() {
     UiCmd cmd;
     cmd.type = CmdType::Panic;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void OpenAmSx240Processor::copyUpperToLower() {
     UiCmd cmd;
     cmd.type = CmdType::CopyUpperToLower;
-    if (!uiCmdFifo_.push(cmd)) {
+    if (!pushUiCmd(cmd)) {
         std::lock_guard<std::mutex> lock(boardMutex_);
         board_.copyUpperToLower();
     }
@@ -1282,7 +1424,7 @@ void OpenAmSx240Processor::copyUpperToLower() {
 void OpenAmSx240Processor::copyLowerToUpper() {
     UiCmd cmd;
     cmd.type = CmdType::CopyLowerToUpper;
-    if (!uiCmdFifo_.push(cmd)) {
+    if (!pushUiCmd(cmd)) {
         std::lock_guard<std::mutex> lock(boardMutex_);
         board_.copyLowerToUpper();
     }
@@ -1292,7 +1434,7 @@ void OpenAmSx240Processor::copyLowerToUpper() {
 void OpenAmSx240Processor::swapUpperLower() {
     UiCmd cmd;
     cmd.type = CmdType::SwapUpperLower;
-    if (!uiCmdFifo_.push(cmd)) {
+    if (!pushUiCmd(cmd)) {
         std::lock_guard<std::mutex> lock(boardMutex_);
         board_.swapUpperLower();
     }
@@ -1310,6 +1452,7 @@ void OpenAmSx240Processor::publishUiSnapshotLocked() {
     }
     pod.activeParamIdx = board_.activeParamMatrixIndex();
     pod.activeVoices = analog_.activeVoiceMask();
+    pod.lowerVoiceMask = analog_.lowerVoiceMask();
     for (int v = 0; v < 8; ++v) pod.voiceEnvs[size_t(v)] = analog_.voiceEnvLevel(v);
     for (int i = 0; i < 128; ++i) {
         const size_t idx = size_t((scopePos_ + i) & 127);
@@ -1334,6 +1477,21 @@ void OpenAmSx240Processor::publishUiSnapshotLocked() {
     for (size_t k = 0; k < 61; ++k) pod.keysDown[k] = uiKeys_[k] || midiKeys_[k];
     copyCStr(pod.statusText, statusText_);
     snapPodBuf_.publish(pod);
+
+    const uint32_t namesRev = board_.patchNamesRevision();
+    if (namesRev != lastPublishedNamesRev_) {
+        lastPublishedNamesRev_ = namesRev;
+        auto& namesSlot = patchNamesBuf_.writeSlot();
+        board_.readAllPatchNames(namesSlot.names);
+        patchNamesBuf_.publish();
+    }
+
+    auto& apSlot = activePatchBuf_.writeSlot();
+    apSlot.valid = board_.isReady();
+    if (apSlot.valid) {
+        board_.getActivePatchBuffers(apSlot.upper.data(), apSlot.lower.data(), apSlot.modeByte);
+    }
+    activePatchBuf_.publish();
 }
 
 OpenAmSx240Processor::UiSnapshot OpenAmSx240Processor::getUiSnapshot() const {
@@ -1343,6 +1501,7 @@ OpenAmSx240Processor::UiSnapshot OpenAmSx240Processor::getUiSnapshot() const {
     snap.vfdAscii = pod.vfdAscii;
     snap.activeParamIdx = pod.activeParamIdx;
     snap.activeVoices = pod.activeVoices;
+    snap.lowerVoiceMask = pod.lowerVoiceMask;
     snap.voiceEnvs = pod.voiceEnvs;
     snap.scopeL = pod.scopeL;
     snap.scopeR = pod.scopeR;
@@ -1367,11 +1526,16 @@ OpenAmSx240Processor::UiSnapshot OpenAmSx240Processor::getUiSnapshot() const {
 }
 
 std::vector<std::string> OpenAmSx240Processor::getAllPatchNames() const {
-    std::lock_guard<std::mutex> lock(boardMutex_);
+    PatchNamesPod pod;
+    {
+        std::lock_guard<std::mutex> lock(patchNamesReadMutex_);
+        pod = patchNamesBuf_.read();
+    }
     std::vector<std::string> names;
     names.reserve(48);
     for (int p = 0; p < 48; ++p) {
-        names.push_back(board_.readNvramPatchName(p));
+        pod.names[size_t(p)][8] = '\0';
+        names.emplace_back(pod.names[size_t(p)].data());
     }
     return names;
 }
@@ -1379,6 +1543,7 @@ std::vector<std::string> OpenAmSx240Processor::getAllPatchNames() const {
 void OpenAmSx240Processor::runIdleUiCycles(int milliseconds) {
     std::lock_guard<std::mutex> lock(boardMutex_);
     drainUiCommandsLocked();
+    syncChangedApvtsRtLocked();
     if (!board_.isReady()) return;
     int remain = milliseconds * 1000;
     while (remain > 0) {
@@ -1520,38 +1685,82 @@ juce::MemoryBlock OpenAmSx240Processor::capturePatchStateBlock() {
     auto root = std::make_unique<juce::XmlElement>("SX240Patch");
     root->setAttribute("program", currentProgram_.load(std::memory_order_relaxed));
     if (auto px = apvts_.copyState().createXml()) root->addChildElement(px.release());
+    ActivePatchPod ap;
+    {
+        std::lock_guard<std::mutex> lock(activePatchReadMutex_);
+        ap = activePatchBuf_.read();
+    }
+    if (ap.valid) {
+        root->setAttribute("upperB64", juce::Base64::toBase64(ap.upper.data(), ap.upper.size()));
+        root->setAttribute("lowerB64", juce::Base64::toBase64(ap.lower.data(), ap.lower.size()));
+        root->setAttribute("modeByte", int(ap.modeByte));
+    }
     copyXmlToBinary(*root, mb);
     return mb;
 }
 
 void OpenAmSx240Processor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked) {
     if (mb.getSize() == 0) return;
-    if (auto root = getXmlFromBinary(mb.getData(), int(mb.getSize()))) {
-        std::vector<std::pair<juce::String, float>> lockedVals;
-        if (preserveLocked) {
-            for (auto* p : getParameters()) {
-                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p)) {
-                    const auto id = ranged->getParameterID();
-                    if (midiCc_.isLocked(id) || (extSettings_.rt.lockMasterSection && id == "master_vol"))
-                        lockedVals.emplace_back(id, ranged->getValue());
+    auto root = getXmlFromBinary(mb.getData(), int(mb.getSize()));
+    if (!root) return;
+
+    std::vector<std::pair<juce::String, float>> lockedVals;
+    if (preserveLocked) {
+        for (auto* p : getParameters()) {
+            auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p);
+            if (!ranged) continue;
+            const auto id = ranged->getParameterID();
+            if (midiCc_.isLocked(id) || (extSettings_.rt.lockMasterSection && id == "master_vol")) {
+                lockedVals.emplace_back(id, ranged->getValue());
+            }
+        }
+    }
+    if (auto* px = root->getChildByName(apvts_.state.getType())) {
+        restoringState_.store(true, std::memory_order_release);
+        apvts_.replaceState(juce::ValueTree::fromXml(*px));
+        for (const auto& [id, normVal] : lockedVals) {
+            if (auto* p = apvts_.getParameter(id)) {
+                p->setValueNotifyingHost(normVal);
+            }
+        }
+        restoringState_.store(false, std::memory_order_release);
+    }
+
+    const int prevProg = currentProgram_.load(std::memory_order_relaxed);
+    const int prog = std::clamp(root->getIntAttribute("program", prevProg), 0, 47);
+    currentProgram_.store(prog, std::memory_order_relaxed);
+
+    std::vector<uint8_t> upperBytes, lowerBytes;
+    const bool hasUpper = base64ToBytes(root->getStringAttribute("upperB64"), upperBytes) && upperBytes.size() == 70;
+    const bool hasLower = base64ToBytes(root->getStringAttribute("lowerB64"), lowerBytes) && lowerBytes.size() == 70;
+    const bool hasMode = root->hasAttribute("modeByte");
+    const uint8_t modeByte = uint8_t(root->getIntAttribute("modeByte", 0) & 0xFF);
+
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    if (hasUpper || hasLower) {
+        board_.setActivePatchBuffers(hasUpper ? upperBytes.data() : nullptr,
+                                     hasLower ? lowerBytes.data() : nullptr,
+                                     modeByte, hasMode);
+        refreshLastRtParamsLocked();
+        const uint8_t ch = board_.activeMidiChannel();
+        for (const auto& [id, normVal] : lockedVals) {
+            (void)normVal;
+            for (const auto& p : kCcParams) {
+                if (id == p.id) {
+                    enqueuePacedCcLocked(p.cc, toTauntekCcValue(p, midiCc_.valueFor(p.id)), ch);
+                    break;
                 }
             }
         }
-        if (auto* px = root->getChildByName(apvts_.state.getType())) {
-            restoringState_.store(true, std::memory_order_release);
-            apvts_.replaceState(juce::ValueTree::fromXml(*px));
-            for (const auto& [id, normVal] : lockedVals) {
-                if (auto* p = apvts_.getParameter(id))
-                    p->setValueNotifyingHost(normVal);
-            }
-            restoringState_.store(false, std::memory_order_release);
-        }
-        const int prog = root->getIntAttribute("program", currentProgram_.load(std::memory_order_relaxed));
-        currentProgram_.store(std::clamp(prog, 0, 47), std::memory_order_relaxed);
-        std::lock_guard<std::mutex> lock(boardMutex_);
-        syncChangedApvtsRtLocked();
         publishUiSnapshotLocked();
+        return;
     }
+
+    syncChangedApvtsRtLocked();
+    if (prog != prevProg) {
+        queueProgramSelectStepsLocked(prog);
+    }
+    publishUiSnapshotLocked();
 }
 
 bool OpenAmSx240Processor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId, const juce::String& category) {
@@ -1675,6 +1884,7 @@ bool OpenAmSx240Processor::importNvramBackup(const juce::File& src) {
     std::lock_guard<std::mutex> lock(boardMutex_);
     board_.setNvram(static_cast<const uint8_t*>(mb.getData()), mb.getSize());
     if (board_.isReady()) board_.reset(false);
+    clearKeyTrackingLocked();
     publishUiSnapshotLocked();
     return true;
 }
@@ -1760,35 +1970,51 @@ juce::File OpenAmSx240Processor::renderPreviewWav() {
     juce::AudioBuffer<float> buf(2, kTotal);
     buf.clear();
 
-    bool renderedHw = false;
+    bool ready = false;
+    std::unique_ptr<sx240::Sx240Board::MachineSnapshot> snap;
+    std::vector<uint8_t> mRom, sRom;
+    sx240::AnalogEngine previewAnalog;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        if (board_.isReady()) {
-            const auto savedSnap = board_.saveSnapshot();
-            sx240::AnalogEngine previewAnalog = analog_;
+        ready = board_.isReady();
+        if (ready) {
+            const auto& activeMaster = (activeFirmware_ == FirmwareVariant::Stock && !stockMasterRom_.empty())
+                                     ? stockMasterRom_ : tauntekMasterRom_;
+            ready = !activeMaster.empty() && !slaveRom_.empty();
+            if (ready) {
+                snap = std::make_unique<sx240::Sx240Board::MachineSnapshot>(board_.saveSnapshot());
+                mRom = activeMaster;
+                sRom = slaveRom_;
+                previewAnalog = analog_;
+            }
+        }
+    }
+
+    bool renderedHw = false;
+    if (ready && snap) {
+        auto previewBoard = std::make_unique<sx240::Sx240Board>();
+        if (previewBoard->loadRomsWithSnapshot(mRom.data(), mRom.size(), sRom.data(), sRom.size(), *snap)) {
             previewAnalog.setSampleRate(double(kRate));
             static constexpr int kChordKeys[3] = { 24, 28, 31 };
-            for (int k : kChordKeys) board_.setKeyState(k, true);
+            for (int k : kChordKeys) previewBoard->setKeyState(k, true);
             const double usPerSamp = 1000000.0 / double(kRate);
             double usAcc = 0.0;
-            auto hw = board_.getVoiceBoardState();
             for (int i = 0; i < kTotal; ++i) {
                 if (i == kRate) {
-                    for (int k : kChordKeys) board_.setKeyState(k, false);
+                    for (int k : kChordKeys) previewBoard->setKeyState(k, false);
                 }
                 usAcc += usPerSamp;
                 const int s = int(usAcc);
                 if (s > 0) {
-                    board_.stepMicroseconds(s);
+                    previewBoard->stepMicroseconds(s);
                     usAcc -= double(s);
                 }
-                if ((i & 3) == 0) hw = board_.getVoiceBoardState();
+                const auto hw = previewBoard->getVoiceBoardState();
                 float l = 0.0f, r = 0.0f;
                 previewAnalog.processSample(hw, l, r);
                 buf.setSample(0, i, l);
                 buf.setSample(1, i, r);
             }
-            board_.loadSnapshot(savedSnap);
             renderedHw = true;
         }
     }

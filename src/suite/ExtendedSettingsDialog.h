@@ -39,6 +39,25 @@ struct HardwareRomInfo
 //        User Library, Save Defaults, HW ROM SHA-256/CRC32 & NVRAM Manager)
 // Tab 4: Post-FX Rack (Enable, Drive, 3-Band EQ, Chorus, Tempo Delay, Reverb, Stereo Width)
 // Tab 5: Quick-Start & Shortcuts Guide
+struct ExtendedSettingsCapabilities
+{
+    bool showQuality = true;
+    bool showSafetyBuffer = true;
+    bool showMulticore = true;
+    bool showOpenGl = true;
+    bool showVelocityAftertouch = true;
+    bool showPitchBendOverride = true;
+    bool showMpe = true;
+    bool showMacros = true;
+    bool showTuningControls = true;
+    bool showVoiceControls = true;
+    bool showVoiceSpread = true;
+    bool showAuthenticDac = true;
+    bool showPostFxTab = true;
+    juce::String turboMidiLabel = "Turbo MIDI (vs Authentic 31.25 kbps UART)";
+    juce::String sustainInvertLabel = "Invert Sustain Pedal Polarity (CC 64)";
+};
+
 class ExtendedSettingsDialog final : public juce::Component
 {
 public:
@@ -60,13 +79,15 @@ public:
                            const MtsEspClient *mts,
                            const HardwareRomInfo &hwInfo,
                            Callbacks cb,
-                           const juce::String &pluginName = "OpenAM")
+                           const juce::String &pluginName = "OpenAM",
+                           ExtendedSettingsCapabilities caps = {})
         : settings_(std::move(initial)),
           midiCc_(midiCc),
           mts_(mts),
           hwInfo_(hwInfo),
           cb_(std::move(cb)),
-          pluginName_(pluginName)
+          pluginName_(pluginName),
+          caps_(std::move(caps))
     {
         setTitle("Extended Settings");
         setDescription("Audio, Low-Latency, MIDI, MPE, Macros, Microtuning, Voice, Interface, Post-FX, and ROM Settings");
@@ -84,7 +105,8 @@ public:
         tabs_.addTab("MIDI & Macros", juce::Colour(0xff1e222a), buildMidiTab(), true);
         tabs_.addTab("Tuning & Voice", juce::Colour(0xff1e222a), buildTuningTab(), true);
         tabs_.addTab("Interface & HW", juce::Colour(0xff1e222a), buildInterfaceTab(), true);
-        tabs_.addTab("Post-FX", juce::Colour(0xff1e222a), buildPostFxTab(), true);
+        if (caps_.showPostFxTab)
+            tabs_.addTab("Post-FX", juce::Colour(0xff1e222a), buildPostFxTab(), true);
         tabs_.addTab("Guide", juce::Colour(0xff1e222a), buildGuideTab(), true);
         addAndMakeVisible(tabs_);
     }
@@ -130,7 +152,7 @@ private:
             auto *tb = new juce::ToggleButton(label);
             tb->setToggleState(val, juce::dontSendNotification);
             tb->onClick = [tb, cbFn = std::move(fn)]() { cbFn(tb->getToggleState()); };
-            tb->setBounds(12, y, 280, 22);
+            tb->setBounds(12, y, 336, 22);
             page->addAndMakeVisible(tb);
             y += 26;
         };
@@ -155,23 +177,31 @@ private:
                 settings_.rt.limiterMode = static_cast<int>(SafetyLimiter::Mode::Brickwall);
             emitChange();
         });
-        addCombo("Realtime Quality:", {"1x Low-Latency", "2x Standard", "4x High Quality"}, settings_.rt.realtimeQuality,
-                 [this](int idx) { settings_.rt.realtimeQuality = idx; emitChange(); });
-        addCombo("Offline Render Quality:", {"1x Low-Latency", "2x Standard", "4x High Quality"}, settings_.rt.offlineQuality,
-                 [this](int idx) { settings_.rt.offlineQuality = idx; emitChange(); });
+        if (caps_.showQuality) {
+            addCombo("Realtime Quality:", {"1x Low-Latency", "2x Standard", "4x High Quality"}, settings_.rt.realtimeQuality,
+                     [this](int idx) { settings_.rt.realtimeQuality = idx; emitChange(); });
+            addCombo("Offline Render Quality:", {"1x Low-Latency", "2x Standard", "4x High Quality"}, settings_.rt.offlineQuality,
+                     [this](int idx) { settings_.rt.offlineQuality = idx; emitChange(); });
+        }
         addCombo("Safety Limiter:", {"Off", "Soft Clip (0 smp)", "Brickwall (0 smp)", "Lookahead (64 smp)"},
                  settings_.rt.limiterMode, [this](int idx) { settings_.rt.limiterMode = idx; emitChange(); });
-        addCombo("HW Safety Buffer:", {"0 Blocks (Min Latency)", "1 Block", "2 Blocks"},
-                 settings_.rt.safetyBufferBlocks, [this](int idx) { settings_.rt.safetyBufferBlocks = idx; emitChange(); });
-        addToggle("Turbo MIDI (vs Authentic 31.25 kbps UART)", settings_.rt.turboMidi, [this](bool v) {
+        if (caps_.showSafetyBuffer) {
+            addCombo("HW Safety Buffer:", {"0 Blocks (Min Latency)", "1 Block", "2 Blocks"},
+                     settings_.rt.safetyBufferBlocks, [this](int idx) { settings_.rt.safetyBufferBlocks = idx; emitChange(); });
+        }
+        addToggle(caps_.turboMidiLabel, settings_.rt.turboMidi, [this](bool v) {
             settings_.rt.turboMidi = v; emitChange();
         });
-        addToggle("CPU Multicore Processing", settings_.rt.multicoreEnabled, [this](bool v) {
-            settings_.rt.multicoreEnabled = v; emitChange();
-        });
-        addToggle("OpenGL UI Acceleration (restart editor)", settings_.useOpenGl, [this](bool v) {
-            settings_.useOpenGl = v; emitChange();
-        });
+        if (caps_.showMulticore) {
+            addToggle("CPU Multicore Processing", settings_.rt.multicoreEnabled, [this](bool v) {
+                settings_.rt.multicoreEnabled = v; emitChange();
+            });
+        }
+        if (caps_.showOpenGl) {
+            addToggle("OpenGL UI Acceleration (restart editor)", settings_.useOpenGl, [this](bool v) {
+                settings_.useOpenGl = v; emitChange();
+            });
+        }
 
         // Standalone embedded Audio/MIDI setup & quick buffer presets
         auto &bridge = StandaloneAudioBridge::instance();
@@ -288,26 +318,32 @@ private:
             y += 26;
         };
 
-        addSlider("Velocity Curve:", -1.0, 1.0, 0.05, settings_.rt.velocityCurve,
-                  [this](double v) { settings_.rt.velocityCurve = static_cast<float>(v); emitChange(); });
-        addSlider("Aftertouch Curve:", -1.0, 1.0, 0.05, settings_.rt.aftertouchCurve,
-                  [this](double v) { settings_.rt.aftertouchCurve = static_cast<float>(v); emitChange(); });
-        addSlider("Pitch Bend Override:", 0.0, 48.0, 1.0, settings_.rt.pitchBendRangeOverride,
-                  [this](double v) { settings_.rt.pitchBendRangeOverride = static_cast<int>(v); emitChange(); });
+        if (caps_.showVelocityAftertouch) {
+            addSlider("Velocity Curve:", -1.0, 1.0, 0.05, settings_.rt.velocityCurve,
+                      [this](double v) { settings_.rt.velocityCurve = static_cast<float>(v); emitChange(); });
+            addSlider("Aftertouch Curve:", -1.0, 1.0, 0.05, settings_.rt.aftertouchCurve,
+                      [this](double v) { settings_.rt.aftertouchCurve = static_cast<float>(v); emitChange(); });
+        }
+        if (caps_.showPitchBendOverride) {
+            addSlider("Pitch Bend Override:", 0.0, 48.0, 1.0, settings_.rt.pitchBendRangeOverride,
+                      [this](double v) { settings_.rt.pitchBendRangeOverride = static_cast<int>(v); emitChange(); });
+        }
 
-        auto *susInv = new juce::ToggleButton("Invert Sustain Pedal Polarity (CC 64)");
+        auto *susInv = new juce::ToggleButton(caps_.sustainInvertLabel);
         susInv->setToggleState(settings_.rt.sustainInverted, juce::dontSendNotification);
-        susInv->setBounds(12, y, 280, 22);
+        susInv->setBounds(12, y, 336, 22);
         susInv->onClick = [this, susInv]() { settings_.rt.sustainInverted = susInv->getToggleState(); emitChange(); };
         page->addAndMakeVisible(susInv);
         y += 26;
 
-        auto *mpeOn = new juce::ToggleButton("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
-        mpeOn->setToggleState(settings_.rt.mpeEnabled, juce::dontSendNotification);
-        mpeOn->setBounds(12, y, 330, 22);
-        mpeOn->onClick = [this, mpeOn]() { settings_.rt.mpeEnabled = mpeOn->getToggleState(); emitChange(); };
-        page->addAndMakeVisible(mpeOn);
-        y += 28;
+        if (caps_.showMpe) {
+            auto *mpeOn = new juce::ToggleButton("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
+            mpeOn->setToggleState(settings_.rt.mpeEnabled, juce::dontSendNotification);
+            mpeOn->setBounds(12, y, 330, 22);
+            mpeOn->onClick = [this, mpeOn]() { settings_.rt.mpeEnabled = mpeOn->getToggleState(); emitChange(); };
+            page->addAndMakeVisible(mpeOn);
+            y += 28;
+        }
 
         auto *saveProf = new juce::TextButton("Save CC Profile");
         saveProf->setBounds(12, y, 120, 24);
@@ -343,22 +379,24 @@ private:
 
         // Right column: 8 Macro Knobs + Active CC summary
         const int rx = 360;
-        auto *mHdr = new juce::Label({}, "Assignable Macros (1-8):");
-        mHdr->setBounds(rx, 8, 220, 22);
-        page->addAndMakeVisible(mHdr);
-        for (int i = 0; i < ExtendedSettings::kNumMacros; ++i) {
-            auto *ml = new juce::Label({}, settings_.macros[static_cast<size_t>(i)].name);
-            ml->setBounds(rx, 34 + i * 26, 86, 22);
-            page->addAndMakeVisible(ml);
-            auto *ms = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
-            ms->setRange(0.0, 1.0, 0.01);
-            ms->setValue(settings_.macros[static_cast<size_t>(i)].value, juce::dontSendNotification);
-            ms->setBounds(rx + 90, 34 + i * 26, 200, 22);
-            ms->onValueChange = [this, i, ms]() {
-                settings_.macros[static_cast<size_t>(i)].value = static_cast<float>(ms->getValue());
-                emitChange();
-            };
-            page->addAndMakeVisible(ms);
+        if (caps_.showMacros) {
+            auto *mHdr = new juce::Label({}, "Assignable Macros (1-8):");
+            mHdr->setBounds(rx, 8, 220, 22);
+            page->addAndMakeVisible(mHdr);
+            for (int i = 0; i < ExtendedSettings::kNumMacros; ++i) {
+                auto *ml = new juce::Label({}, settings_.macros[static_cast<size_t>(i)].name);
+                ml->setBounds(rx, 34 + i * 26, 86, 22);
+                page->addAndMakeVisible(ml);
+                auto *ms = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
+                ms->setRange(0.0, 1.0, 0.01);
+                ms->setValue(settings_.macros[static_cast<size_t>(i)].value, juce::dontSendNotification);
+                ms->setBounds(rx + 90, 34 + i * 26, 200, 22);
+                ms->onValueChange = [this, i, ms]() {
+                    settings_.macros[static_cast<size_t>(i)].value = static_cast<float>(ms->getValue());
+                    emitChange();
+                };
+                page->addAndMakeVisible(ms);
+            }
         }
 
         if (midiCc_ != nullptr) {
@@ -367,7 +405,7 @@ private:
             for (size_t i = 0; i < std::min<size_t>(maps.size(), 6); ++i)
                 summary += maps[i].paramName + "=CC" + juce::String(maps[i].cc) + "  ";
             auto *ccLbl = new juce::Label({}, summary);
-            ccLbl->setBounds(rx, 250, 340, 40);
+            ccLbl->setBounds(rx, caps_.showMacros ? 250 : 12, 340, 40);
             page->addAndMakeVisible(ccLbl);
         }
         return page;
@@ -391,16 +429,22 @@ private:
             y += 28;
         };
 
-        addSlider("Master A4 (Hz):", 415.0, 466.0, 0.1, settings_.rt.masterTuneA4Hz,
-                  [this](double v) { settings_.rt.masterTuneA4Hz = v; emitChange(); });
-        addSlider("Fine Tune (cents):", -100.0, 100.0, 0.5, settings_.rt.masterTuneCents,
-                  [this](double v) { settings_.rt.masterTuneCents = v; emitChange(); });
-        addSlider("Polyphony Limit (0=Def):", 0.0, 64.0, 1.0, settings_.rt.polyphonyLimit,
-                  [this](double v) { settings_.rt.polyphonyLimit = static_cast<int>(v); emitChange(); });
+        if (caps_.showTuningControls) {
+            addSlider("Master A4 (Hz):", 415.0, 466.0, 0.1, settings_.rt.masterTuneA4Hz,
+                      [this](double v) { settings_.rt.masterTuneA4Hz = v; emitChange(); });
+            addSlider("Fine Tune (cents):", -100.0, 100.0, 0.5, settings_.rt.masterTuneCents,
+                      [this](double v) { settings_.rt.masterTuneCents = v; emitChange(); });
+        }
+        if (caps_.showVoiceControls) {
+            addSlider("Polyphony Limit (0=Def):", 0.0, 64.0, 1.0, settings_.rt.polyphonyLimit,
+                      [this](double v) { settings_.rt.polyphonyLimit = static_cast<int>(v); emitChange(); });
+        }
         addSlider("Vintage Drift:", 0.0, 1.0, 0.01, settings_.rt.vintageDrift,
                   [this](double v) { settings_.rt.vintageDrift = static_cast<float>(v); emitChange(); });
-        addSlider("Stereo Voice Spread:", 0.0, 1.0, 0.01, settings_.rt.voiceSpread,
-                  [this](double v) { settings_.rt.voiceSpread = static_cast<float>(v); emitChange(); });
+        if (caps_.showVoiceSpread) {
+            addSlider("Stereo Voice Spread:", 0.0, 1.0, 0.01, settings_.rt.voiceSpread,
+                      [this](double v) { settings_.rt.voiceSpread = static_cast<float>(v); emitChange(); });
+        }
 
         auto addCombo = [&](const juce::String &lblTxt, const juce::StringArray &items, int curIdx, std::function<void(int)> fn) {
             auto *l = new juce::Label({}, lblTxt);
@@ -416,21 +460,26 @@ private:
             y += 28;
         };
 
-        addCombo("Voice Steal Priority:", {"Oldest", "Quietest", "Lowest", "Highest"}, settings_.rt.voiceStealPriority,
-                 [this](int idx) { settings_.rt.voiceStealPriority = idx; emitChange(); });
-        addCombo("Mono Note Priority:", {"Last", "Low", "High"}, settings_.rt.notePriority,
-                 [this](int idx) { settings_.rt.notePriority = idx; emitChange(); });
+        if (caps_.showVoiceControls) {
+            addCombo("Voice Steal Priority:", {"Oldest", "Quietest", "Lowest", "Highest"}, settings_.rt.voiceStealPriority,
+                     [this](int idx) { settings_.rt.voiceStealPriority = idx; emitChange(); });
+            addCombo("Mono Note Priority:", {"Last", "Low", "High"}, settings_.rt.notePriority,
+                     [this](int idx) { settings_.rt.notePriority = idx; emitChange(); });
+        }
         addCombo("Scale Lock:", {"Off", "Major", "Minor", "Dorian", "Phrygian", "Lydian", "Mixolydian",
                                  "Pentatonic", "Minor Pent", "Harmonic Min", "Whole Tone", "Blues"},
                  settings_.rt.scaleLockType, [this](int idx) { settings_.rt.scaleLockType = idx; emitChange(); });
 
-        auto *dacBtn = new juce::ToggleButton("Authentic Hardware DAC Character");
-        dacBtn->setToggleState(settings_.rt.authenticDac, juce::dontSendNotification);
-        dacBtn->setBounds(12, y, 260, 22);
-        dacBtn->onClick = [this, dacBtn]() { settings_.rt.authenticDac = dacBtn->getToggleState(); emitChange(); };
-        page->addAndMakeVisible(dacBtn);
+        if (caps_.showAuthenticDac) {
+            auto *dacBtn = new juce::ToggleButton("Authentic Hardware DAC Character");
+            dacBtn->setToggleState(settings_.rt.authenticDac, juce::dontSendNotification);
+            dacBtn->setBounds(12, y, 260, 22);
+            dacBtn->onClick = [this, dacBtn]() { settings_.rt.authenticDac = dacBtn->getToggleState(); emitChange(); };
+            page->addAndMakeVisible(dacBtn);
+        }
 
         // Right column: Scala / TUN / MTS-ESP
+        if (!caps_.showTuningControls) return page;
         const int rx = 400;
         const juce::String mtsTxt = (mts_ != nullptr && mts_->hasMaster())
                                         ? ("ODDSound MTS-ESP: CONNECTED (" + juce::String(mts_->scaleName()) + ")")
@@ -640,6 +689,7 @@ private:
     HardwareRomInfo hwInfo_;
     Callbacks cb_;
     juce::String pluginName_;
+    ExtendedSettingsCapabilities caps_;
     ToolbarTheme theme_;
 
     juce::TextButton closeBtn_;

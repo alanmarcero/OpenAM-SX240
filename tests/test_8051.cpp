@@ -1,4 +1,5 @@
 #include "emu/Cpu8051.h"
+#include <cstdint>
 #include <cstdio>
 #include <vector>
 
@@ -128,6 +129,195 @@ int main() {
         check(cpu.iram(0x30) >= 1, "Timer 0 ISR fired");
         check(txBytes.size() == 1 && txBytes[0] == 0x90, "UART Mode 1 TX byte @ 31250 bps (320 us)");
         check(cpu.iram(0x31) == 0xC3, "UART Mode 1 RX byte delivered to ISR");
+    }
+
+    // 4. 16 KB RX FIFO: receive 15,734 bytes queued at once without truncation (checksum + XOR loop)
+    {
+        static_assert(Cpu8051::kRxFifoSize == 16384);
+        check(Cpu8051::kRxFifoSize == 16384 && Cpu8051::kRxFifoMask == 16383,
+              "Cpu8051 RX FIFO constants equal 16384 / 16383");
+
+        Cpu8051 cpu;
+        std::vector<uint8_t> rom(0x60, 0x00);
+        int p = 0x00;
+        auto emit = [&](std::initializer_list<uint8_t> b) { for (auto x : b) rom[size_t(p++)] = x; };
+        emit({ 0x75, 0x87, 0x80 }); // PCON=0x80 (SMOD=1, 160 cyc/byte)
+        emit({ 0x75, 0x89, 0x20 }); // TMOD=0x20 (Timer 1 Mode 2 auto-reload)
+        emit({ 0x75, 0x8D, 0xFF }); // TH1=0xFF
+        emit({ 0x75, 0x8B, 0xFF }); // TL1=0xFF
+        emit({ 0x75, 0x98, 0x50 }); // SCON=0x50 (Mode 1, REN=1)
+        emit({ 0x75, 0x88, 0x40 }); // TCON=0x40 (TR1=1)
+        const int loopAddr = p;
+        emit({ 0x30, 0x98, 0xFD }); // JNB RI, $
+        emit({ 0xC2, 0x98 });       // CLR RI
+        emit({ 0xE5, 0x99 });       // MOV A, SBUF
+        emit({ 0xF8 });             // MOV R0, A
+        emit({ 0x25, 0x30 });       // ADD A, 0x30 (sum lo)
+        emit({ 0xF5, 0x30 });       // MOV 0x30, A
+        emit({ 0xE4 });             // CLR A (preserves CY)
+        emit({ 0x35, 0x31 });       // ADDC A, 0x31 (sum hi)
+        emit({ 0xF5, 0x31 });       // MOV 0x31, A
+        emit({ 0xE8 });             // MOV A, R0
+        emit({ 0x65, 0x32 });       // XRL A, 0x32 (xor8)
+        emit({ 0xF5, 0x32 });       // MOV 0x32, A
+        emit({ 0x05, 0x33 });       // INC 0x33 (count lo)
+        emit({ 0xE5, 0x33 });       // MOV A, 0x33
+        emit({ 0x70, 0x02 });       // JNZ +2
+        emit({ 0x05, 0x34 });       // INC 0x34 (count hi)
+        emit({ 0x80, uint8_t(int8_t(loopAddr - (p + 2))) }); // SJMP loop
+
+        cpu.loadRom(rom.data(), rom.size());
+        constexpr uint16_t kCount = 15734;
+        uint16_t expectedSum = 0;
+        uint8_t expectedXor = 0;
+        for (uint16_t i = 0; i < kCount; ++i) {
+            const uint8_t b = uint8_t((i * 73u + 19u) & 0xFFu);
+            expectedSum = uint16_t(expectedSum + b);
+            expectedXor ^= b;
+            cpu.feedUartRx(b);
+        }
+        cpu.runCycles(2700000);
+        const uint16_t gotSum = uint16_t(cpu.iram(0x30) | (uint16_t(cpu.iram(0x31)) << 8));
+        const uint8_t gotXor = cpu.iram(0x32);
+        const uint16_t gotCount = uint16_t(cpu.iram(0x33) | (uint16_t(cpu.iram(0x34)) << 8));
+        check(gotCount == kCount && gotSum == expectedSum && gotXor == expectedXor,
+              "UART 16 KB RX FIFO delivers 15734 queued bytes without truncation");
+    }
+
+    // 5. UART RX overrun (RI == 1 discards 2nd byte) & deliverUartRxTimed with REN == 0
+    {
+        Cpu8051 cpu;
+        std::vector<uint8_t> rom = {
+            0x75, 0x87, 0x80, // PCON=0x80 (SMOD=1)
+            0x75, 0x89, 0x20, // TMOD=0x20
+            0x75, 0x8D, 0xFF, // TH1=0xFF
+            0x75, 0x8B, 0xFF, // TL1=0xFF
+            0x75, 0x98, 0x50, // SCON=0x50 (REN=1, IE=0 so RI stays set)
+            0x75, 0x88, 0x40, // TCON=0x40 (TR1=1)
+            0x80, 0xFE        // SJMP $
+        };
+        cpu.loadRom(rom.data(), rom.size());
+        cpu.feedUartRx(0xA5);
+        cpu.feedUartRx(0x5A);
+        cpu.runCycles(1000);
+        const auto st = cpu.saveState();
+        check(st.sbufRx == 0xA5 && (st.scon & 0x01) != 0 && st.rxHead == st.rxTail && st.rxActive == 0,
+              "UART RX overrun discards 2nd byte while RI == 1 and retains 1st byte");
+
+        Cpu8051 cpuTimed;
+        std::vector<uint8_t> romTimed = {
+            0x75, 0x98, 0x40, // SCON=0x40 (Mode 1, REN=0)
+            0x80, 0xFE        // SJMP $
+        };
+        cpuTimed.loadRom(romTimed.data(), romTimed.size());
+        cpuTimed.runCycles(20);
+        cpuTimed.deliverUartRxTimed(0x77);
+        cpuTimed.runCycles(20);
+        auto stOff = cpuTimed.saveState();
+        const bool discarded = (stOff.scon & 0x01) == 0 && stOff.sbufRx == 0 && stOff.rxHead == stOff.rxTail;
+        stOff.scon = 0x50; // Enable REN=1 and verify discarded byte was not queued
+        cpuTimed.loadState(stOff);
+        cpuTimed.runCycles(20);
+        const auto stNoQueue = cpuTimed.saveState();
+        cpuTimed.deliverUartRxTimed(0x88);
+        const auto stOn = cpuTimed.saveState();
+        check(discarded && (stNoQueue.scon & 0x01) == 0 && (stOn.scon & 0x01) != 0 && stOn.sbufRx == 0x88,
+              "deliverUartRxTimed discards bytes when REN == 0 and latches when REN == 1");
+    }
+
+    // 6. GATE0 & GATE1 pin gating (fast path and overflow slow path)
+    {
+        auto checkGate = [](bool isTimer1) -> bool {
+            Cpu8051 cpu;
+            const uint8_t tmod = isTimer1 ? 0x90 : 0x09;
+            const uint8_t tlReg = isTimer1 ? 0x8B : 0x8A;
+            const uint8_t thReg = isTimer1 ? 0x8D : 0x8C;
+            const uint8_t trMask = isTimer1 ? 0x40 : 0x10;
+            const uint8_t tfMask = isTimer1 ? 0x80 : 0x20;
+            auto setPin = [&](bool high) {
+                if (isTimer1) { cpu.setInt1Pin(high); return; }
+                cpu.setInt0Pin(high);
+            };
+            std::vector<uint8_t> rom = {
+                0x75, 0x89, tmod,
+                0x75, tlReg, 0x00,
+                0x75, thReg, 0x00,
+                0x75, 0x88, trMask,
+                0x80, 0xFE
+            };
+            cpu.loadRom(rom.data(), rom.size());
+            setPin(false);
+            cpu.runCycles(60);
+            const auto st0 = cpu.saveState();
+            const uint8_t tl0 = isTimer1 ? st0.tl1 : st0.tl0;
+            const uint8_t th0 = isTimer1 ? st0.th1 : st0.th0;
+            if (tl0 != 0 || th0 != 0 || (st0.tcon & tfMask) != 0) return false;
+
+            setPin(true);
+            cpu.runCycles(40);
+            const auto st1 = cpu.saveState();
+            const uint8_t tl1 = isTimer1 ? st1.tl1 : st1.tl0;
+            if (tl1 == 0) return false;
+
+            setPin(false);
+            cpu.runCycles(40);
+            auto st2 = cpu.saveState();
+            const uint8_t tl2 = isTimer1 ? st2.tl1 : st2.tl0;
+            if (tl2 != tl1) return false;
+
+            // Slow-path overflow check right at 0xFFFE
+            if (isTimer1) { st2.tl1 = 0xFE; st2.th1 = 0xFF; }
+            if (!isTimer1) { st2.tl0 = 0xFE; st2.th0 = 0xFF; }
+            st2.tcon = trMask;
+            cpu.loadState(st2);
+            setPin(false);
+            cpu.runCycles(20);
+            const auto st3 = cpu.saveState();
+            if ((st3.tcon & tfMask) != 0 || (isTimer1 ? st3.tl1 : st3.tl0) != 0xFE) return false;
+
+            setPin(true);
+            cpu.runCycles(20);
+            return (cpu.saveState().tcon & tfMask) != 0;
+        };
+        check(checkGate(false), "GATE0 halts Timer 0 while INT0 is low and resumes when high");
+        check(checkGate(true), "GATE1 halts Timer 1 while INT1 is low and resumes when high");
+    }
+
+    // 7. Timer 0 Mode 3: TH0 split counting via TR1 -> TF1 while Timer 1 still clocks UART baud
+    {
+        Cpu8051 cpu;
+        std::vector<uint8_t> txBytes;
+        Cpu8051::Bus bus;
+        bus.onUartTx = [&](uint8_t b) { txBytes.push_back(b); };
+        cpu.setBus(bus);
+
+        std::vector<uint8_t> rom(0x80, 0x00);
+        rom[0x00] = 0x02; rom[0x01] = 0x00; rom[0x02] = 0x40; // LJMP 0x0040
+        rom[0x1B] = 0x05; rom[0x1C] = 0x30; rom[0x1D] = 0x32; // TF1 ISR: INC 0x30; RETI
+        int p = 0x40;
+        auto emit = [&](std::initializer_list<uint8_t> b) { for (auto x : b) rom[size_t(p++)] = x; };
+        emit({ 0x75, 0x89, 0x23 }); // TMOD=0x23 (T1 Mode 2, T0 Mode 3 split)
+        emit({ 0x75, 0x8D, 0xFF }); // TH1=0xFF
+        emit({ 0x75, 0x8B, 0xFF }); // TL1=0xFF
+        emit({ 0x75, 0x8A, 0xF0 }); // TL0=0xF0
+        emit({ 0x75, 0x8C, 0xF0 }); // TH0=0xF0
+        emit({ 0x75, 0x98, 0x40 }); // SCON=0x40 (UART Mode 1)
+        emit({ 0x75, 0xA8, 0x88 }); // IE=0x88 (EA | ET1)
+        emit({ 0x75, 0x88, 0x00 }); // TCON=0x00 (TR0=0, TR1=0)
+        emit({ 0x75, 0x99, 0x55 }); // MOV SBUF, #0x55 (verify T1 clocks UART with TR1=0)
+        emit({ 0x80, 0xFE });       // SJMP $
+
+        cpu.loadRom(rom.data(), rom.size());
+        cpu.runCycles(400);
+        auto st = cpu.saveState();
+        const bool t1BaudOnly = txBytes.size() == 1 && txBytes[0] == 0x55
+                             && cpu.iram(0x30) == 0 && st.th0 == 0xF0 && st.tl0 == 0xF0;
+        st.tcon |= 0x40; // TR1=1 starts TH0 (TR0 stays 0 so TL0 stays frozen)
+        cpu.loadState(st);
+        cpu.runCycles(40);
+        const auto stAfter = cpu.saveState();
+        check(t1BaudOnly && cpu.iram(0x30) >= 1 && stAfter.tl0 == 0xF0,
+              "Timer 0 Mode 3 clocks TH0 via TR1 -> TF1 while TR0 holds TL0 and T1 drives UART");
     }
 
     std::printf("=== 8031 Tests finished: %d failures ===\n", gFails);

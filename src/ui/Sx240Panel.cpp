@@ -627,7 +627,7 @@ void Sx240Panel::paintTopBar(juce::Graphics& g) {
         const float vx = voiceLedsRect_.getX() + 14.0f + float(v) * 26.0f;
         const float env = std::clamp(snap_.voiceEnvs[v], 0.0f, 1.0f);
         const bool active = ((snap_.activeVoices >> v) & 1) != 0 || env > 0.02f;
-        const bool isLower = (v >= 4 && ((snap_.panel.panelLeds[1] & 0x60) != 0));
+        const bool isLower = ((snap_.lowerVoiceMask >> v) & 1u) != 0;
         const juce::Colour ledCol = isLower ? juce::Colour(0xFF2ED8EE) : juce::Colour(0xFFFFB038);
 
         g.setColour(juce::Colour(0xFF9DA7B2));
@@ -1782,7 +1782,7 @@ void Sx240Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     }
     if (lowerSliderRect_.expanded(6.0f).contains(p)) {
         beginGestureFor("lower_vol");
-        proc_.uiSetLowerVolume(1.0f);
+        proc_.uiSetLowerVolume(0.35f);
         endGesture();
     }
 }

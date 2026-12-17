@@ -618,7 +618,7 @@ struct RtSettings
     double masterTuneA4Hz = 440.0;
     double masterTuneCents = 0.0;
 
-    int limiterMode = static_cast<int>(SafetyLimiter::Mode::SoftClip);
+    int limiterMode = static_cast<int>(SafetyLimiter::Mode::Brickwall);
     float limiterCeilingDb = -0.3f;
     float masterVolumeDb = 0.0f;
     bool lockMasterSection = false;

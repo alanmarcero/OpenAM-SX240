@@ -307,7 +307,8 @@ void Cpu8051::feedUartRx(uint8_t byte) {
 
 void Cpu8051::deliverUartRxTimed(uint8_t byte) {
     rxImmediateMode_ = true;
-    if (!(scon_ & 0x01) && (scon_ & 0x10) && rxTail_ == rxHead_) {
+    if (!(scon_ & 0x10)) return; // REN == 0: receiver disabled, discard byte
+    if (!(scon_ & 0x01) && rxTail_ == rxHead_) {
         sbufRx_ = byte;
         scon_ |= 0x01; // RI = 1
         return;
@@ -320,8 +321,9 @@ void Cpu8051::deliverUartRxTimed(uint8_t byte) {
 }
 
 void Cpu8051::tickTimer0() {
-    if (!(tcon_ & 0x10)) return; // TR0 == 0
-    if (tmod_ & 0x04) return;    // C/T0 counter mode (not driven internally)
+    if (!(tcon_ & 0x10)) return;             // TR0 == 0
+    if (tmod_ & 0x04) return;                // C/T0 counter mode (not driven internally)
+    if ((tmod_ & 0x08) && !int0Pin_) return; // GATE0 == 1 and INT0 == 0
     uint8_t mode = tmod_ & 0x03;
     if (mode == 0) {
         // 13-bit timer
@@ -350,32 +352,36 @@ void Cpu8051::tickTimer0() {
 }
 
 void Cpu8051::tickTimer1() {
-    if (!(tcon_ & 0x40)) return; // TR1 == 0
-    if (tmod_ & 0x40) return;    // C/T1 counter mode
-    uint8_t mode = (tmod_ >> 4) & 0x03;
-    if (mode == 0) {
-        uint16_t v = uint16_t((uint16_t(th1_) << 5) | (tl1_ & 0x1F));
-        v = (v + 1) & 0x1FFF;
-        if (v == 0) {
-            tcon_ |= 0x80;
-            onTimer1Overflow();
+    const bool t0Mode3 = (tmod_ & 0x03) == 3;
+    if (!t0Mode3 && !(tcon_ & 0x40)) return; // TR1 == 0 (owned by TH0 in T0 Mode 3)
+    if (tmod_ & 0x40) return;                // C/T1 counter mode
+    if ((tmod_ & 0x80) && !int1Pin_) return; // GATE1 == 1 and INT1 == 0
+    const uint8_t mode = (tmod_ >> 4) & 0x03;
+    bool overflow = false;
+    switch (mode) {
+        case 0: {
+            uint16_t v = uint16_t((uint16_t(th1_) << 5) | (tl1_ & 0x1F));
+            v = (v + 1) & 0x1FFF;
+            overflow = (v == 0);
+            tl1_ = uint8_t((tl1_ & 0xE0) | (v & 0x1F));
+            th1_ = uint8_t(v >> 5);
+            break;
         }
-        tl1_ = uint8_t((tl1_ & 0xE0) | (v & 0x1F));
-        th1_ = uint8_t(v >> 5);
-    } else if (mode == 1) {
-        if (++tl1_ == 0) {
-            if (++th1_ == 0) {
-                tcon_ |= 0x80;
-                onTimer1Overflow();
+        case 1:
+            overflow = (++tl1_ == 0 && ++th1_ == 0);
+            break;
+        case 2:
+            if (++tl1_ == 0) {
+                tl1_ = th1_;
+                overflow = true;
             }
-        }
-    } else if (mode == 2) {
-        if (++tl1_ == 0) {
-            tl1_ = th1_;
-            tcon_ |= 0x80;
-            onTimer1Overflow();
-        }
+            break;
+        default:
+            return;
     }
+    if (!overflow) return;
+    if (!t0Mode3) tcon_ |= 0x80; // TF1 (owned by TH0 in T0 Mode 3)
+    onTimer1Overflow();
 }
 
 void Cpu8051::onTimer1Overflow() {
@@ -418,7 +424,7 @@ void Cpu8051::onTimer1Overflow() {
             rxDivCounter_ = 0;
             if (--rxBitsLeft_ <= 0) {
                 rxActive_ = false;
-                if (scon_ & 0x10) { // REN still enabled
+                if ((scon_ & 0x10) && !(scon_ & 0x01)) { // REN enabled and RI == 0 (discard on overrun)
                     sbufRx_ = rxShiftByte_;
                     scon_ |= 0x01; // RI = 1
                 }
@@ -438,18 +444,27 @@ void Cpu8051::tickPeripherals(int cycles) {
         if (!int1Pin_) tcon_ |= 0x08;
         else tcon_ &= ~0x08;
     }
-    const bool t0Run = ((tcon_ & 0x10) != 0) && ((tmod_ & 0x04) == 0);
-    const bool t1Run = ((tcon_ & 0x40) != 0) && ((tmod_ & 0x40) == 0);
-    if (!t0Run && !t1Run) return;
-    const bool t0Fast = !t0Run || (((tmod_ & 0x03) != 0) && (int(tl0_) + cycles < 256));
-    const bool t1Fast = !t1Run || ((((tmod_ >> 4) & 0x03) != 0) && (int(tl1_) + cycles < 256));
-    if (t0Fast && t1Fast) {
+    const uint8_t t0Mode = tmod_ & 0x03;
+    const uint8_t t1Mode = (tmod_ >> 4) & 0x03;
+    const bool t0Mode3 = (t0Mode == 3);
+    const bool gate0Ok = !(tmod_ & 0x08) || int0Pin_;
+    const bool gate1Ok = !(tmod_ & 0x80) || int1Pin_;
+    const bool t0Run = ((tcon_ & 0x10) != 0) && ((tmod_ & 0x04) == 0) && gate0Ok;
+    const bool t0Th0Run = t0Mode3 && ((tcon_ & 0x40) != 0);
+    const bool t1Run = (t0Mode3 || ((tcon_ & 0x40) != 0)) && ((tmod_ & 0x40) == 0) && gate1Ok && (t1Mode != 3);
+    if (!t0Run && !t0Th0Run && !t1Run) return;
+    const bool t0Fast = !t0Run || ((t0Mode != 0) && (int(tl0_) + cycles < 256));
+    const bool t0Th0Fast = !t0Th0Run || (int(th0_) + cycles < 256);
+    const bool t1Fast = !t1Run || ((t1Mode != 0) && (int(tl1_) + cycles < 256));
+    if (t0Fast && t0Th0Fast && t1Fast) {
         if (t0Run) tl0_ = uint8_t(tl0_ + cycles);
-        if (t1Run && ((tmod_ >> 4) & 0x03) != 3) tl1_ = uint8_t(tl1_ + cycles);
+        if (t0Th0Run) th0_ = uint8_t(th0_ + cycles);
+        if (t1Run) tl1_ = uint8_t(tl1_ + cycles);
         return;
     }
     for (int i = 0; i < cycles; ++i) {
         if (t0Run) tickTimer0();
+        if (t0Th0Run && ++th0_ == 0) tcon_ |= 0x80; // TF1 (owned by TH0 in T0 Mode 3)
         if (t1Run) tickTimer1();
     }
 }
