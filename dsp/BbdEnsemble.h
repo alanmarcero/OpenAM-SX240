@@ -164,7 +164,8 @@ public:
                         // Subtle MN3009 MOSFET bucket nonlinearity + physical 1-pole CTI charge residue
                         // (leaves 5% of prior bucket charge behind on transfer -> authentic BBD warmth,
                         // zero feedforward leak, exact 1.000 DC gain!)
-                        double sClip = sampled - 0.014 * sampled * sampled * sampled;
+                        double sc = std::clamp(sampled, -4.8, 4.8);
+                        double sClip = sc - 0.014 * sc * sc * sc;
                         double popped = double(b.buckets[b.idx]);
                         curVal = 0.95 * popped + 0.05 * curVal;
 
@@ -197,6 +198,9 @@ public:
         // Exact inverse de-emphasis (-5.3 dB shelf above 2.8 kHz)
         deEmphStateL_ += (wetL - deEmphStateL_) * deEmphAlpha_;
         deEmphStateR_ += (wetR - deEmphStateR_) * deEmphAlpha_;
+        if (std::abs(preEmphState_) < 1e-24) preEmphState_ = 0.0;
+        if (std::abs(deEmphStateL_) < 1e-24) deEmphStateL_ = 0.0;
+        if (std::abs(deEmphStateR_) < 1e-24) deEmphStateR_ = 0.0;
         wetL = 0.5405 * wetL + 0.4595 * deEmphStateL_;
         wetR = 0.5405 * wetR + 0.4595 * deEmphStateR_;
 

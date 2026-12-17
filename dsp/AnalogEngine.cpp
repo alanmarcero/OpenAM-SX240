@@ -292,6 +292,10 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
     smoothLowerVca_   += (smoothLowerVca1_ - smoothLowerVca_) * lfoSmooth_;
     smoothUpperNoise_ += (upperNoiseTarget - smoothUpperNoise_) * cvSmooth_;
     smoothLowerNoise_ += (lowerNoiseTarget - smoothLowerNoise_) * cvSmooth_;
+    if (std::abs(smoothUpperVca1_)  < 1e-24) smoothUpperVca1_  = 0.0;
+    if (std::abs(smoothUpperVca_)   < 1e-24) smoothUpperVca_   = 0.0;
+    if (std::abs(smoothLowerVca1_)  < 1e-24) smoothLowerVca1_  = 0.0;
+    if (std::abs(smoothLowerVca_)   < 1e-24) smoothLowerVca_   = 0.0;
     if (std::abs(smoothUpperNoise_) < 1e-24) smoothUpperNoise_ = 0.0;
     if (std::abs(smoothLowerNoise_) < 1e-24) smoothLowerNoise_ = 0.0;
 
@@ -357,6 +361,14 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
             voice.pulseAcState += (idleCompTarget - voice.pulseAcState) * acAlpha_;
             voice.vcaCvThumpState += (0.0 - voice.vcaCvThumpState) * thumpAlpha_;
             if (std::abs(voice.vcaCvThumpState) < 1e-24) voice.vcaCvThumpState = 0.0;
+            voice.dcoUltrasonicLp *= 0.992;
+            if (std::abs(voice.dcoUltrasonicLp) < 1e-24) voice.dcoUltrasonicLp = 0.0;
+            voice.brassLp1 *= 0.992;
+            if (std::abs(voice.brassLp1) < 1e-24) voice.brassLp1 = 0.0;
+            voice.brassLp2 *= 0.992;
+            if (std::abs(voice.brassLp2) < 1e-24) voice.brassLp2 = 0.0;
+            voice.brassAcState *= 0.992;
+            if (std::abs(voice.brassAcState) < 1e-24) voice.brassAcState = 0.0;
             voice.vcf.decayIdle();
             continue;
         }
@@ -404,9 +416,12 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
         // Subtle analog RC integrator droop curvature (bowed sawtooth ramp: warmer even harmonics!)
         // Band-limited with 4th-order cubic B-spline PolyBLEP4 + PolyBLAMP2 for the bowed slope corner!
         double p1 = voice.dco1Phase;
-        double bowedRamp = p1 + 0.055 * p1 * (1.0 - p1);
-        double sawCore = ((2.0 * bowedRamp - 1.0) - polyBlep4(p1, dt1) + 0.22 * dt1 * polyBlamp2(p1, dt1))
-                       * voice.smoothSlopeRatio;
+        double sawCore = 0.0;
+        if (sawOn) {
+            double bowedRamp = p1 + 0.055 * p1 * (1.0 - p1);
+            sawCore = ((2.0 * bowedRamp - 1.0) - polyBlep4(p1, dt1) + 0.22 * dt1 * polyBlamp2(p1, dt1))
+                    * voice.smoothSlopeRatio;
+        }
 
         // Physical DCO-1 Bowed-Ramp Analog Comparator + 0.47uF AC-Coupling Cap:
         // Comparator compares bowed RC ramp (bowedRamp * smoothSlopeRatio) against shDac[0x20..0x22].
@@ -505,6 +520,7 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
         }
         // Subtle finite 2SC536 reset-transistor / NJM4558 mixer ultrasonic rolloff (~16.5 kHz)
         voice.dcoUltrasonicLp += (mix - voice.dcoUltrasonicLp) * slewAlpha_;
+        if (std::abs(voice.dcoUltrasonicLp) < 1e-24) voice.dcoUltrasonicLp = 0.0;
         double vcfSignal = voice.dcoUltrasonicLp;
 
         double noiseLvl = isLower ? smoothLowerNoise_ : smoothUpperNoise_;
@@ -540,6 +556,7 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
             targetK = 3.92 * (0.65 * r + 0.35 * r * r);
         }
         voice.smoothRes += (targetK - voice.smoothRes) * cvSmooth_;
+        if (std::abs(voice.smoothRes) < 1e-24) voice.smoothRes = 0.0;
 
         // Micro-volt thermal noise seeds instant self-oscillation at Res=99
         double filtered = voice.vcf.process(vcfSignal + analogNoise * 4e-5, cutoffHz, voice.smoothRes);
@@ -574,6 +591,8 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
     // either to the dry bypass summing bus or into the single shared ST-17 NE571 + 3x MN3009 board!
     upperEnsSend_ += ((upperEnsemOn ? 1.0 : 0.0) - upperEnsSend_) * ensSwitchAlpha_;
     lowerEnsSend_ += ((lowerEnsemOn ? 1.0 : 0.0) - lowerEnsSend_) * ensSwitchAlpha_;
+    if (std::abs(upperEnsSend_) < 1e-24) upperEnsSend_ = 0.0;
+    if (std::abs(lowerEnsSend_) < 1e-24) lowerEnsSend_ = 0.0;
 
     const double ensSendIn = upperBus * upperEnsSend_ + lowerBus * lowerEnsSend_;
     const double dryBypass = upperBus * (1.0 - upperEnsSend_) + lowerBus * (1.0 - lowerEnsSend_);
