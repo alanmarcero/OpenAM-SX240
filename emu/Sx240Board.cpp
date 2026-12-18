@@ -52,14 +52,6 @@ constexpr SegCharEntry kKnownChars[] = {
 // Master ROM 0x2C85 blank sequencer header: " BLANK  " (reversed) + 0x80 end marker.
 constexpr uint8_t kBlankSeqHeader[9] = { 0x40, 0x40, 0x14, 0x17, 0x0A, 0x15, 0x0B, 0x40, 0x80 };
 
-uint8_t patchChecksum(const uint8_t* slot) noexcept {
-    uint8_t sum = 0;
-    for (int i = 0; i < 69; ++i) {
-        sum = uint8_t(sum + slot[i]);
-    }
-    return sum;
-}
-
 char decodePatchCharCode(uint8_t c) noexcept {
     if (c <= 9) return char('0' + c);
     if (c >= 0x0A && c <= 0x23) return char('A' + (c - 0x0A));
@@ -129,7 +121,7 @@ void Sx240Board::initDefaultNvram() {
         slot[0x3C] = 0x54; // Pulse PW (bit 6), Saw ON (bit 4), 8' range (bit 2), LFO ON (bit 0 = 0)
         slot[0x3F] = 0x62; // DCO2 ON (bit 6), Ensemble ON (bit 5), LFO Tri (bit 1)
         slot[0x40] = 0x00; // Sub OFF, Brass OFF
-        slot[69] = patchChecksum(slot);
+        slot[69] = computePatchChecksum(slot);
     }
     // Copy patch 0 into active Upper (0x0000..0x0045) and Lower (0x0080..0x00C5) buffers
     std::memcpy(&nvram_[0x0000], &nvram_[0x0100], 70);
@@ -771,14 +763,45 @@ int Sx240Board::activeParamMatrixIndex() const {
     return -1;
 }
 
-std::string Sx240Board::readNvramPatchName(int program0to47) const {
-    if (program0to47 < 0 || program0to47 >= 48) return "        ";
-    const uint8_t* slot = &nvram_[0x0100 + program0to47 * 70];
+uint8_t Sx240Board::computePatchChecksum(const uint8_t patch70[kPatchBytes]) noexcept {
+    uint8_t sum = 0;
+    for (size_t i = 0; i < kPatchBytes - 1; ++i) {
+        sum = uint8_t(sum + patch70[i]);
+    }
+    return sum;
+}
+
+bool Sx240Board::unpackPatchSysexFrame(const uint8_t* frame146, size_t size,
+                                       uint8_t outPatch70[kPatchBytes],
+                                       uint8_t* outSlot) noexcept {
+    if (frame146 == nullptr || outPatch70 == nullptr || size < kPatchFrameBytes) return false;
+    if (frame146[0] != 0xF0 || frame146[1] != 0x40 || frame146[2] != 0x7E
+        || frame146[3] != 0x06 || frame146[4] >= uint8_t(kNumPatches)
+        || frame146[kPatchFrameBytes - 1] != 0xF7) {
+        return false;
+    }
+    for (size_t k = 0; k < kPatchBytes; ++k) {
+        const uint8_t lo = frame146[5 + k * 2];
+        const uint8_t hi = frame146[6 + k * 2];
+        if (((lo | hi) & 0xF0u) != 0) return false;
+        outPatch70[k] = uint8_t(lo | (hi << 4));
+    }
+    if (outSlot != nullptr) *outSlot = frame146[4];
+    return true;
+}
+
+std::string Sx240Board::decodePatchName(const uint8_t patch70[kPatchBytes]) {
     std::string name(8, ' ');
-    for (int pos = 0; pos < 8; ++pos) {
-        name[pos] = decodePatchCharCode(slot[7 - pos]);
+    if (patch70 == nullptr) return name;
+    for (size_t pos = 0; pos < 8; ++pos) {
+        name[pos] = decodePatchCharCode(patch70[7 - pos]);
     }
     return name;
+}
+
+std::string Sx240Board::readNvramPatchName(int program0to47) const {
+    if (program0to47 < 0 || program0to47 >= 48) return "        ";
+    return decodePatchName(&nvram_[0x0100 + program0to47 * 70]);
 }
 
 void Sx240Board::readAllPatchNames(std::array<std::array<char, 9>, 48>& out) const noexcept {
@@ -794,7 +817,7 @@ void Sx240Board::readAllPatchNames(std::array<std::array<char, 9>, 48>& out) con
 void Sx240Board::syncActiveBuffersToSlave(bool upper, bool lower) noexcept {
     const bool ready = isReady();
     auto syncOne = [&](uint16_t base) {
-        nvram_[base + 69] = patchChecksum(&nvram_[base]);
+        nvram_[base + 69] = computePatchChecksum(&nvram_[base]);
         if (!ready) return;
         for (size_t k = 0; k < 70; ++k) {
             slaveRam_[base + k] = uint8_t(nvram_[base + k] & 0x7F);

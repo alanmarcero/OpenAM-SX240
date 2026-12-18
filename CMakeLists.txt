@@ -49,10 +49,18 @@ if(SX240_BUILD_TESTS)
     target_link_libraries(test_analog_circuits PRIVATE sx240_core)
     add_test(NAME sx240_analog_circuits COMMAND test_analog_circuits)
 
+    add_executable(test_presets tests/test_presets.cpp)
+    target_link_libraries(test_presets PRIVATE sx240_core)
+    add_test(NAME sx240_presets
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMAND test_presets)
+
     add_executable(test_sx240_hw tests/test_sx240_hw.cpp)
     target_link_libraries(test_sx240_hw PRIVATE sx240_core)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/sx240mst.bin")
-        add_test(NAME sx240_hw_rom_tests COMMAND test_sx240_hw)
+        add_test(NAME sx240_hw_rom_tests
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            COMMAND test_sx240_hw)
     endif()
 endif()
 
@@ -101,6 +109,10 @@ if(SX240_BUILD_PLUGIN)
         ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
         MICROPHONE_PERMISSION_ENABLED FALSE)
 
+    juce_add_binary_data(OpenAMSX240Presets
+        SOURCES
+            presets/Alan_M_SX240_Bank_A.syx)
+
     set(SX240_PLUGIN_SOURCES
         src/PluginProcessor.cpp
         src/PluginEditor.cpp
@@ -117,6 +129,7 @@ if(SX240_BUILD_PLUGIN)
     target_link_libraries(OpenAMSX240
         PRIVATE
             sx240_core
+            OpenAMSX240Presets
             juce::juce_audio_utils
             juce::juce_gui_extra
         PUBLIC
@@ -142,6 +155,7 @@ if(SX240_BUILD_PLUGIN)
             JUCE_MODAL_LOOPS_PERMITTED=1)
         target_link_libraries(OpenAmSx240Shot PRIVATE
             sx240_core
+            OpenAMSX240Presets
             juce::juce_audio_utils
             juce::juce_gui_extra
             juce::juce_recommended_config_flags)

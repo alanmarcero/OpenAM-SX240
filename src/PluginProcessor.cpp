@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "BinaryData.h"
 #include "PluginEditor.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
@@ -52,6 +53,69 @@ constexpr size_t kNumCcParams = sizeof(kCcParams) / sizeof(kCcParams[0]);
 constexpr uint32_t kStateMagic = 0x53583234u; // 'SX24'
 constexpr uint32_t kStateVersionV1 = 1u;
 constexpr uint32_t kStateVersionV2 = 2u;
+constexpr const char* kBundledBankId = "factory_alan_m_bank_a";
+constexpr const char* kBundledBankName = "Alan M Bank A";
+
+struct ByteSpan {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+};
+
+ByteSpan bundledBankABytes() noexcept {
+    if (BinaryData::Alan_M_SX240_Bank_A_syx == nullptr || BinaryData::Alan_M_SX240_Bank_A_syxSize <= 0) {
+        return {};
+    }
+    return {
+        reinterpret_cast<const uint8_t*>(BinaryData::Alan_M_SX240_Bank_A_syx),
+        size_t(BinaryData::Alan_M_SX240_Bank_A_syxSize)
+    };
+}
+
+juce::String nativeCategoryFromPrefix(const juce::String& rawName) {
+    if (rawName.startsWith("BA")) return "Bass";
+    if (rawName.startsWith("LD")) return "Lead";
+    if (rawName.startsWith("PD")) return "Pad";
+    if (rawName.startsWith("PL")) return "Pluck";
+    if (rawName.startsWith("SY")) return "Synth";
+    return {};
+}
+
+suite::BankRecord buildBundledBankA(int bankIndex) {
+    suite::BankRecord b;
+    b.id = kBundledBankId;
+    b.name = kBundledBankName;
+    b.kind = suite::BankKind::Factory;
+    b.readOnly = true;
+    b.originalIndex = bankIndex;
+
+    const auto bytes = bundledBankABytes();
+    const size_t expectedSize = size_t(sx240::Sx240Board::kNumPatches) * sx240::Sx240Board::kPatchFrameBytes;
+    if (bytes.size < expectedSize) return b;
+
+    b.patches.reserve(size_t(sx240::Sx240Board::kNumPatches));
+    for (int p = 0; p < sx240::Sx240Board::kNumPatches; ++p) {
+        const uint8_t* frame = bytes.data + size_t(p) * sx240::Sx240Board::kPatchFrameBytes;
+        std::array<uint8_t, sx240::Sx240Board::kPatchBytes> patch70{};
+        if (!sx240::Sx240Board::unpackPatchSysexFrame(frame, sx240::Sx240Board::kPatchFrameBytes, patch70.data())) {
+            continue;
+        }
+        const char bankCh = char('A' + (p / 8));
+        const int num = (p % 8) + 1;
+        const juce::String rawName = juce::String(sx240::Sx240Board::decodePatchName(patch70.data())).trim();
+        suite::PatchRecord r;
+        r.uri = juce::String(kBundledBankId) + "::" + juce::String(p).paddedLeft('0', 2);
+        r.bankId = b.id;
+        r.bankIndex = bankIndex;
+        r.slotIndex = p;
+        r.name = juce::String::formatted("%c-%d ", bankCh, num) + (rawName.isNotEmpty() ? rawName : "INIT");
+        r.nativeCategory = nativeCategoryFromPrefix(rawName);
+        r.stdCategory = suite::mapNativeCategoryToStandard(r.nativeCategory, rawName);
+        r.readOnly = true;
+        r.contentHash = suite::fnv1a64(patch70.data(), patch70.size());
+        b.patches.push_back(std::move(r));
+    }
+    return b;
+}
 
 template <size_t N>
 void copyCStr(char (&dst)[N], const std::string& src) noexcept {
@@ -217,8 +281,16 @@ void OpenAmSx240Processor::autoDiscoverRomsAndPresets() {
         return {};
     };
 
-    if (auto syx = findFirst({ "factpres.syx", "patches1.syx" }); syx.existsAsFile()) {
-        board_.loadSysexFileToNvram(syx.getFullPathName().toStdString());
+    const auto syx = findFirst({ "factpres.syx", "patches1.syx" });
+    const bool loadedFact = syx.existsAsFile()
+                         && board_.loadSysexFileToNvram(syx.getFullPathName().toStdString());
+    if (!loadedFact) {
+        // Seed NVRAM with the bundled bank only when no user-supplied factory bank is found;
+        // saved session or DAW state applied afterward via setStateInformation() replaces NVRAM.
+        const auto bundled = bundledBankABytes();
+        if (bundled.size > 0) {
+            board_.loadSysexToNvram(bundled.data, bundled.size);
+        }
     }
     if (auto seqSyx = findFirst({ "factseq.syx" }); seqSyx.existsAsFile()) {
         board_.loadSysexFileToNvram(seqSyx.getFullPathName().toStdString());
@@ -1583,6 +1655,8 @@ suite::HardwareRomInfo OpenAmSx240Processor::buildHardwareRomInfo() const {
 
 void OpenAmSx240Processor::rebuildPatchManagerBanks() {
     std::vector<suite::BankRecord> banks;
+    banks.push_back(buildBundledBankA(0));
+    const int nvramIdx = int(banks.size());
     const auto names = getAllPatchNames();
     {
         suite::BankRecord b;
@@ -1590,7 +1664,7 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
         b.name = "SX-240 NVRAM (Banks A-F)";
         b.kind = suite::BankKind::HardwareRom;
         b.readOnly = false;
-        b.originalIndex = 0;
+        b.originalIndex = nvramIdx;
         b.patches.reserve(48);
         for (int p = 0; p < 48; ++p) {
             suite::PatchRecord r;
@@ -1598,7 +1672,7 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
             const int num = (p % 8) + 1;
             r.uri = "hw_nvram::" + juce::String(p).paddedLeft('0', 2);
             r.bankId = b.id;
-            r.bankIndex = 0;
+            r.bankIndex = nvramIdx;
             r.slotIndex = p;
             const juce::String rawName = juce::String(names[size_t(p)]).trim();
             r.name = juce::String::formatted("%c-%d ", bankCh, num) + (rawName.isNotEmpty() ? rawName : "INIT");
@@ -1642,9 +1716,9 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
         banks.push_back(std::move(b));
     };
 
-    scanUserFolder("user_default", "User Patches", userBanksRoot_.getChildFile("User"), 1);
+    scanUserFolder("user_default", "User Patches", userBanksRoot_.getChildFile("User"), nvramIdx + 1);
     if (userBanksRoot_.isDirectory()) {
-        int idx = 2;
+        int idx = nvramIdx + 2;
         for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false)) {
             if (sub.getFileName() == "User") continue;
             scanUserFolder("user_" + sub.getFileName(), sub.getFileName(), sub, idx++);
@@ -1653,7 +1727,50 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
     patchManager_.setBanks(std::move(banks));
 }
 
+bool OpenAmSx240Processor::loadBundledPatch(int slotIndex) {
+    const auto bytes = bundledBankABytes();
+    if (slotIndex < 0 || slotIndex >= sx240::Sx240Board::kNumPatches
+        || size_t(slotIndex + 1) * sx240::Sx240Board::kPatchFrameBytes > bytes.size) {
+        return false;
+    }
+
+    std::array<uint8_t, sx240::Sx240Board::kPatchFrameBytes> frame{};
+    std::memcpy(frame.data(), bytes.data + size_t(slotIndex) * frame.size(), frame.size());
+    std::array<uint8_t, sx240::Sx240Board::kPatchBytes> patch70{};
+    if (!sx240::Sx240Board::unpackPatchSysexFrame(frame.data(), frame.size(), patch70.data())) {
+        return false;
+    }
+
+    // Retarget only the active slot so the user's other 47 NVRAM slots remain untouched;
+    // SX-240 SysEx has no wire checksum, so rewriting frame[4] preserves patch checksum u[0x45].
+    const int targetSlot = std::clamp(currentProgram_.load(std::memory_order_relaxed),
+                                      0, sx240::Sx240Board::kNumPatches - 1);
+    frame[4] = uint8_t(targetSlot);
+    const juce::String decoded = juce::String(sx240::Sx240Board::decodePatchName(patch70.data())).trim();
+    const std::string patchName = (decoded.isNotEmpty() ? decoded : juce::String("INIT")).toStdString();
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        if (board_.loadSysexToNvram(frame.data(), frame.size()) <= 0) {
+            return false;
+        }
+        statusText_ = board_.isReady()
+            ? ("LOADED PATCH: " + patchName)
+            : ("STAGED PATCH: " + patchName + " (LOAD ROMS)");
+        publishUiSnapshotLocked();
+    }
+
+    uiSelectProgram(targetSlot);
+    return true;
+}
+
 bool OpenAmSx240Processor::loadPatchRecord(const suite::PatchRecord& rec) {
+    if (rec.bankId == kBundledBankId) {
+        if (!loadBundledPatch(rec.slotIndex)) return false;
+        patchManager_.recordRecent(rec.uri);
+        patchDirty_.store(false, std::memory_order_relaxed);
+        rebuildPatchManagerBanks();
+        return true;
+    }
     if (rec.bankId == "hw_nvram" && rec.slotIndex >= 0 && rec.slotIndex < 48) {
         uiSelectProgram(rec.slotIndex);
         patchManager_.recordRecent(rec.uri);

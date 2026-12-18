@@ -215,9 +215,42 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
               "Phase 1: savePatchesSysexFile exports full 48-patch Kawai SysEx bank");
         check(proc.exportPatchPackZip(zipFile) && zipFile.existsAsFile() && zipFile.getSize() > 64,
               "Phase 1: exportPatchPackZip writes valid .zip archive");
+        proc.patchManager().setDatabaseFile(tmpDir.getChildFile("patch-db.json"));
         proc.rebuildPatchManagerBanks();
-        check(proc.patchManager().banks().size() >= 2 && proc.patchManager().banks()[0].patches.size() == 48,
-              "Phase 1: PatchBankManager exposes 48 NVRAM patches + User banks");
+        const auto& banks = proc.patchManager().banks();
+        const bool hasBundledFirst = banks.size() >= 3
+            && banks[0].name == "Alan M Bank A"
+            && banks[0].readOnly
+            && banks[0].patches.size() == 48
+            && banks[0].patches[0].name == "A-1 BA01A101"
+            && banks[0].patches[0].stdCategory == "Bass"
+            && banks[0].patches[47].name == "F-8 PLJP0864"
+            && banks[1].id == "hw_nvram"
+            && banks[1].patches.size() == 48;
+        check(hasBundledFirst,
+              "Phase 1: PatchBankManager exposes read-only Alan M Bank A (48) ahead of NVRAM (48) and User banks");
+        if (hasBundledFirst) {
+            const auto bundledId = banks[0].id;
+            const auto bundledPatch = banks[0].patches[0];
+            check(!proc.renameUserPatchBank(bundledId, "Renamed")
+                  && !proc.deleteUserPatchBank(bundledId),
+                  "Phase 1: Bundled Alan M Bank A cannot be renamed or deleted");
+            const auto prevNames = proc.getAllPatchNames();
+            const int activeSlot = proc.getCurrentProgram();
+            check(proc.loadPatchRecord(bundledPatch),
+                  "Phase 1: Loading a bundled Alan M Bank A patch succeeds");
+            const auto nextNames = proc.getAllPatchNames();
+            bool othersIntact = true;
+            for (int i = 0; i < 48; ++i) {
+                if (i != activeSlot && nextNames[size_t(i)] != prevNames[size_t(i)]) othersIntact = false;
+            }
+            check(activeSlot >= 0 && activeSlot < 48
+                  && nextNames[size_t(activeSlot)] == "BA01A101"
+                  && othersIntact
+                  && !proc.patchManager().banks().empty()
+                  && proc.patchManager().banks()[0].name == "Alan M Bank A",
+                  "Phase 1: Loading a bundled patch updates only the active NVRAM slot and preserves bank order");
+        }
         tmpDir.deleteRecursively();
     }
 

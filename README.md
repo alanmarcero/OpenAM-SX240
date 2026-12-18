@@ -29,6 +29,10 @@ On startup, OpenAM-SX240 automatically searches:
 
 You can also load ROMs or `.syx` banks at runtime with the **LOAD ROM** and **LOAD .SYX** buttons in the top bar.
 
+## Bundled preset bank
+
+OpenAM-SX240 ships with **Alan M Bank A** ([presets/Alan_M_SX240_Bank_A.syx](presets/Alan_M_SX240_Bank_A.syx), see [presets/README.md](presets/README.md)) — 48 original user-authored patches by Alan Marcero (20 JP-08 + 28 SH-01A translations; 7,008 bytes, no proprietary firmware or factory presets). It is embedded in the plugin as a read-only bank at the top of the Patch & Bank Browser (clicking a patch loads it into the active slot without overwriting the other 47 slots), and automatically seeds NVRAM on first boot when no `factpres.syx` / `patches1.syx` or saved state is present.
+
 ## Emulated hardware architecture
 
 | Subsystem | Emulated hardware | Implementation details |
@@ -88,11 +92,13 @@ Outputs are written under `build/OpenAMSX240_artefacts/Release/` (`VST3/OpenAM-S
 ```bash
 ./build/test_8051
 ./build/test_analog_circuits
+./build/test_presets
 ./build/test_sx240_hw
 ```
 
 - `test_8051` (no ROMs required): checks Intel 8031 ISA, flags, XRAM/MOVC, timers, interrupts, and 31,250 bps UART framing.
 - `test_analog_circuits` (no ROMs required): checks SSM2044 5-octave tracking, 4-pole slope, passband drop, 7 kHz crossover, BA6110 VCA, ZDF OTA HPF, ST-17 ensemble, DCO-1 comparator, switched-resistor EG, 2x BRASS ring mod, and avalanche noise across 44.1/48/96 kHz.
+- `test_presets` (no ROMs required): validates `presets/Alan_M_SX240_Bank_A.syx` (7,008 bytes, 48 frames, framing/nibble ranges, internal checksums `u[0x45]`, patch names, and NVRAM round-trip).
 - `test_sx240_hw` (uses `roms/`): boots Master and Slave ROMs, checks VFD output (`*MOVIN*`, `*STRING*`), panel switches and quadrature wheel, MIDI Note On/Off, 440.0 Hz DCO-1 tuning, SAR ADC pitch bend, SSM2044 self-oscillation, ST-17 ensemble, Release Cancel pedal, and Stock 1984 ROM compatibility.
 
 ## License
