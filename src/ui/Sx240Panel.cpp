@@ -1911,7 +1911,7 @@ void Sx240Panel::showPatchPopupMenu() {
         const char bChar = char('A' + bank);
         for (int n = 0; n < 8; ++n) {
             const int p = bank * 8 + n;
-            const juce::String item = juce::String::formatted("%c-%d  %s", bChar, n + 1, names[p].c_str());
+            const juce::String item = juce::String::formatted("%c-%d  ", bChar, n + 1) + juce::String(names[p]);
             sub.addItem(p + 1, item);
         }
         menu.addSubMenu(juce::String("Bank ") + bChar, sub);

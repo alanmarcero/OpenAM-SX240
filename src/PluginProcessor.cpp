@@ -1066,7 +1066,8 @@ const juce::String OpenAmSx240Processor::getProgramName(int index) {
         name = patchNamesBuf_.read().names[size_t(p)];
     }
     name[8] = '\0';
-    return juce::String::formatted("%c-%d %s", bank, num, name.data());
+    // Not formatted("%s"): Windows _vsnwprintf reads a char* %s argument as UTF-16.
+    return juce::String::formatted("%c-%d ", bank, num) + juce::String(name.data());
 }
 
 void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
