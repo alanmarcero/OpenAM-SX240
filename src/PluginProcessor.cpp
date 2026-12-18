@@ -55,6 +55,7 @@ constexpr uint32_t kStateVersionV1 = 1u;
 constexpr uint32_t kStateVersionV2 = 2u;
 constexpr const char* kBundledBankId = "factory_alan_m_bank_a";
 constexpr const char* kBundledBankName = "Alan M Bank A";
+constexpr const char* kFactoryKawaiBankId = "factory_kawai";
 
 struct ByteSpan {
     const uint8_t* data = nullptr;
@@ -80,17 +81,17 @@ juce::String nativeCategoryFromPrefix(const juce::String& rawName) {
     return {};
 }
 
-suite::BankRecord buildBundledBankA(int bankIndex) {
+suite::BankRecord buildSysexBank(const juce::String& bankId, const juce::String& bankName,
+                                 ByteSpan bytes, int bankIndex) {
     suite::BankRecord b;
-    b.id = kBundledBankId;
-    b.name = kBundledBankName;
+    b.id = bankId;
+    b.name = bankName;
     b.kind = suite::BankKind::Factory;
     b.readOnly = true;
     b.originalIndex = bankIndex;
 
-    const auto bytes = bundledBankABytes();
     const size_t expectedSize = size_t(sx240::Sx240Board::kNumPatches) * sx240::Sx240Board::kPatchFrameBytes;
-    if (bytes.size < expectedSize) return b;
+    if (bytes.data == nullptr || bytes.size < expectedSize) return b;
 
     b.patches.reserve(size_t(sx240::Sx240Board::kNumPatches));
     for (int p = 0; p < sx240::Sx240Board::kNumPatches; ++p) {
@@ -103,7 +104,7 @@ suite::BankRecord buildBundledBankA(int bankIndex) {
         const int num = (p % 8) + 1;
         const juce::String rawName = juce::String(sx240::Sx240Board::decodePatchName(patch70.data())).trim();
         suite::PatchRecord r;
-        r.uri = juce::String(kBundledBankId) + "::" + juce::String(p).paddedLeft('0', 2);
+        r.uri = bankId + "::" + juce::String(p).paddedLeft('0', 2);
         r.bankId = b.id;
         r.bankIndex = bankIndex;
         r.slotIndex = p;
@@ -281,15 +282,22 @@ void OpenAmSx240Processor::autoDiscoverRomsAndPresets() {
         return {};
     };
 
-    const auto syx = findFirst({ "factpres.syx", "patches1.syx" });
-    const bool loadedFact = syx.existsAsFile()
-                         && board_.loadSysexFileToNvram(syx.getFullPathName().toStdString());
-    if (!loadedFact) {
-        // Seed NVRAM with the bundled bank only when no user-supplied factory bank is found;
-        // saved session or DAW state applied afterward via setStateInformation() replaces NVRAM.
-        const auto bundled = bundledBankABytes();
-        if (bundled.size > 0) {
-            board_.loadSysexToNvram(bundled.data, bundled.size);
+    // Seed NVRAM with the bundled bank on fresh boot; saved session or DAW state
+    // applied afterward via setStateInformation() replaces NVRAM.
+    const auto bundled = bundledBankABytes();
+    const bool seededBundled = bundled.size > 0
+                            && board_.loadSysexToNvram(bundled.data, bundled.size) > 0;
+    factorySyxBytes_.clear();
+    factorySyxName_.clear();
+    if (const auto syx = findFirst({ "factpres.syx", "patches1.syx" }); syx.existsAsFile()) {
+        juce::MemoryBlock mb;
+        if (syx.loadFileAsData(mb) && mb.getSize() > 0) {
+            const auto* raw = static_cast<const uint8_t*>(mb.getData());
+            factorySyxBytes_.assign(raw, raw + mb.getSize());
+            factorySyxName_ = syx.getFileName().toStdString();
+            if (!seededBundled) {
+                board_.loadSysexToNvram(factorySyxBytes_.data(), factorySyxBytes_.size());
+            }
         }
     }
     if (auto seqSyx = findFirst({ "factseq.syx" }); seqSyx.existsAsFile()) {
@@ -379,13 +387,15 @@ bool OpenAmSx240Processor::loadRomsFromFiles(const juce::File& masterFile, const
 
 bool OpenAmSx240Processor::loadSysexFile(const juce::File& syxFile) {
     if (!syxFile.existsAsFile()) return false;
-    std::lock_guard<std::mutex> lock(boardMutex_);
+    std::unique_lock<std::mutex> lock(boardMutex_);
     bool ok = board_.loadSysexFileToNvram(syxFile.getFullPathName().toStdString());
     if (ok) {
         if (board_.isReady()) board_.reset(false);
         clearKeyTrackingLocked();
         statusText_ = "LOADED SYSEX: " + syxFile.getFileName().toStdString();
         publishUiSnapshotLocked();
+        lock.unlock();
+        rebuildPatchManagerBanks();
         updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
         lastSession_.markDirty();
     }
@@ -1253,6 +1263,7 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
             }
             patchDirty_.store(false, std::memory_order_relaxed);
             lastSavedBlock_ = capturePatchStateBlock();
+            rebuildPatchManagerBanks();
             lastSession_.onExternalStateRestored();
             return;
         }
@@ -1336,6 +1347,7 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
         restoreBoardLocked(fw, hasSnap ? snap.get() : nullptr);
         publishUiSnapshotLocked();
     }
+    rebuildPatchManagerBanks();
     lastSession_.onExternalStateRestored();
 }
 
@@ -1656,7 +1668,7 @@ suite::HardwareRomInfo OpenAmSx240Processor::buildHardwareRomInfo() const {
 
 void OpenAmSx240Processor::rebuildPatchManagerBanks() {
     std::vector<suite::BankRecord> banks;
-    banks.push_back(buildBundledBankA(0));
+    banks.push_back(buildSysexBank(kBundledBankId, kBundledBankName, bundledBankABytes(), 0));
     const int nvramIdx = int(banks.size());
     const auto names = getAllPatchNames();
     {
@@ -1683,6 +1695,20 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
             b.patches.push_back(std::move(r));
         }
         banks.push_back(std::move(b));
+    }
+
+    std::vector<uint8_t> factBytes;
+    std::string factName;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        factBytes = factorySyxBytes_;
+        factName = factorySyxName_;
+    }
+    if (!factBytes.empty()) {
+        banks.push_back(buildSysexBank(kFactoryKawaiBankId,
+                                       "Kawai Factory (" + juce::String(factName) + ")",
+                                       { factBytes.data(), factBytes.size() },
+                                       int(banks.size())));
     }
 
     auto scanUserFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder, int idx) {
@@ -1717,9 +1743,9 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
         banks.push_back(std::move(b));
     };
 
-    scanUserFolder("user_default", "User Patches", userBanksRoot_.getChildFile("User"), nvramIdx + 1);
+    scanUserFolder("user_default", "User Patches", userBanksRoot_.getChildFile("User"), int(banks.size()));
     if (userBanksRoot_.isDirectory()) {
-        int idx = nvramIdx + 2;
+        int idx = int(banks.size());
         for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false)) {
             if (sub.getFileName() == "User") continue;
             scanUserFolder("user_" + sub.getFileName(), sub.getFileName(), sub, idx++);
@@ -1728,15 +1754,14 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
     patchManager_.setBanks(std::move(banks));
 }
 
-bool OpenAmSx240Processor::loadBundledPatch(int slotIndex) {
-    const auto bytes = bundledBankABytes();
-    if (slotIndex < 0 || slotIndex >= sx240::Sx240Board::kNumPatches
-        || size_t(slotIndex + 1) * sx240::Sx240Board::kPatchFrameBytes > bytes.size) {
+bool OpenAmSx240Processor::loadSinglePatchFromSysexBank(const uint8_t* data, size_t size, int slotIndex) {
+    if (data == nullptr || slotIndex < 0 || slotIndex >= sx240::Sx240Board::kNumPatches
+        || size_t(slotIndex + 1) * sx240::Sx240Board::kPatchFrameBytes > size) {
         return false;
     }
 
     std::array<uint8_t, sx240::Sx240Board::kPatchFrameBytes> frame{};
-    std::memcpy(frame.data(), bytes.data + size_t(slotIndex) * frame.size(), frame.size());
+    std::memcpy(frame.data(), data + size_t(slotIndex) * frame.size(), frame.size());
     std::array<uint8_t, sx240::Sx240Board::kPatchBytes> patch70{};
     if (!sx240::Sx240Board::unpackPatchSysexFrame(frame.data(), frame.size(), patch70.data())) {
         return false;
@@ -1765,8 +1790,20 @@ bool OpenAmSx240Processor::loadBundledPatch(int slotIndex) {
 }
 
 bool OpenAmSx240Processor::loadPatchRecord(const suite::PatchRecord& rec) {
-    if (rec.bankId == kBundledBankId) {
-        if (!loadBundledPatch(rec.slotIndex)) return false;
+    if (rec.bankId == kBundledBankId || rec.bankId == kFactoryKawaiBankId) {
+        bool loaded = false;
+        if (rec.bankId == kBundledBankId) {
+            const auto bytes = bundledBankABytes();
+            loaded = loadSinglePatchFromSysexBank(bytes.data, bytes.size, rec.slotIndex);
+        } else {
+            std::vector<uint8_t> factBytes;
+            {
+                std::lock_guard<std::mutex> lock(boardMutex_);
+                factBytes = factorySyxBytes_;
+            }
+            loaded = loadSinglePatchFromSysexBank(factBytes.data(), factBytes.size(), rec.slotIndex);
+        }
+        if (!loaded) return false;
         patchManager_.recordRecent(rec.uri);
         patchDirty_.store(false, std::memory_order_relaxed);
         rebuildPatchManagerBanks();
@@ -1782,7 +1819,6 @@ bool OpenAmSx240Processor::loadPatchRecord(const suite::PatchRecord& rec) {
         if (rec.sourceFile.hasFileExtension(".syx")) {
             if (loadSysexFile(rec.sourceFile)) {
                 patchManager_.recordRecent(rec.uri);
-                rebuildPatchManagerBanks();
                 return true;
             }
             return false;

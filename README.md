@@ -17,7 +17,7 @@ No proprietary Kawai or Tauntek EPROM binaries are included in this repository. 
 | `sx240mst.bin` (`SX240MST.BIN`) | Master 8031 EPROM (Tauntek Enhanced or Stock 27128; 32 KB 27C256 with `0x4000` offset supported) | 16 KB (or 32 KB) |
 | `sx240slv.bin` (`SX240SLV.BIN`) | Slave 8031 EPROM (2764; 32 KB 27C256 with `0x4000` offset supported) | 8 KB (or 32 KB) |
 | `sx240mst_stock.bin` (optional; also accepts `Kawai SX-240 ROM Firmware Binary.bin`) | Original Stock 1984 Kawai Master EPROM for live OS switching | 16 KB |
-| `factpres.syx` (optional; also accepts `patches1.syx`) | 48-patch factory SysEx bank auto-loaded into NVRAM on cold boot | 7,008 bytes |
+| `factpres.syx` (optional; also accepts `patches1.syx`) | 48-patch factory SysEx bank exposed as a read-only **Kawai Factory** bank in the browser | 7,008 bytes |
 | `factseq.syx` (optional) | 8-sequence factory SysEx dump auto-loaded into NVRAM on cold boot | 8,726 bytes |
 
 On startup, OpenAM-SX240 automatically searches:
@@ -31,7 +31,7 @@ You can also load ROMs or `.syx` banks at runtime with the **LOAD ROM** and **LO
 
 ## Bundled preset bank
 
-OpenAM-SX240 ships with **Alan M Bank A** ([presets/Alan_M_SX240_Bank_A.syx](presets/Alan_M_SX240_Bank_A.syx), see [presets/README.md](presets/README.md)) — 48 original user-authored patches by Alan Marcero (20 JP-08 + 28 SH-01A translations; 7,008 bytes, no proprietary firmware or factory presets). It is embedded in the plugin as a read-only bank at the top of the Patch & Bank Browser (clicking a patch loads it into the active slot without overwriting the other 47 slots), and automatically seeds NVRAM on first boot when no `factpres.syx` / `patches1.syx` or saved state is present.
+OpenAM-SX240 ships with **Alan M Bank A** ([presets/Alan_M_SX240_Bank_A.syx](presets/Alan_M_SX240_Bank_A.syx), see [presets/README.md](presets/README.md)) — 48 original user-authored patches by Alan Marcero (20 JP-08 + 28 SH-01A translations; 7,008 bytes, no proprietary firmware or factory presets). It is embedded in the plugin as a read-only bank at the top of the Patch & Bank Browser (clicking a patch loads it into the active slot without overwriting the other 47 slots), and automatically seeds NVRAM on fresh boot when no saved state is present (even if `factpres.syx` / `patches1.syx` is on disk, which remains accessible as a read-only **Kawai Factory** bank).
 
 ## Emulated hardware architecture
 

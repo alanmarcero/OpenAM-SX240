@@ -257,6 +257,7 @@ OpenAmSx240Editor::OpenAmSx240Editor(OpenAmSx240Processor& proc)
     const int initW = (sw >= 960) ? sw : computeFittedWidth(this, sx240ui::Sx240Panel::kLogicalW, totalH, 1280);
     applyAspectAndSize(initW);
 
+    timerCallback();
     startTimerHz(20);
 }
 

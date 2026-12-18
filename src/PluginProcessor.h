@@ -263,7 +263,7 @@ private:
     void handleMidiMessageLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt);
     void emitOutgoingMidi(juce::MidiBuffer& midiMessages);
     void publishUiSnapshotLocked();
-    bool loadBundledPatch(int slotIndex);
+    bool loadSinglePatchFromSysexBank(const uint8_t* data, size_t size, int slotIndex);
     juce::MemoryBlock capturePatchStateBlock();
     void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
     void updateLatencyOnMessageThread();
@@ -275,9 +275,11 @@ private:
     std::vector<uint8_t> tauntekMasterRom_;
     std::vector<uint8_t> stockMasterRom_;
     std::vector<uint8_t> slaveRom_;
+    std::vector<uint8_t> factorySyxBytes_;
     std::string tauntekRomPath_;
     std::string stockRomPath_;
     std::string slaveRomPath_;
+    std::string factorySyxName_;
     std::string romSha256_;
     std::string romCrc32_;
     FirmwareVariant activeFirmware_ = FirmwareVariant::Tauntek;
