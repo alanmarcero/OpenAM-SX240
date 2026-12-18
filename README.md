@@ -4,7 +4,7 @@ Hardware-level emulator of the 1984 Kawai SX-240 8-voice programmable polyphonic
 
 Unofficial preservation project: not made, endorsed, or supported by Kawai Musical Instruments.
 
-![OpenAM-SX240 hardware panel running *STRING* on Bank A-2](docs/screenshots/preview.png)
+![OpenAM-SX240 hardware panel](docs/screenshots/preview.png)
 
 [Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
 
@@ -27,7 +27,7 @@ On startup, OpenAM-SX240 automatically searches:
 3. `<Documents>/OpenAM-SX240/roms/`
 4. `<Downloads>`
 
-You can also load ROMs or `.syx` banks at runtime with the **LOAD ROM** and **LOAD .SYX** buttons in the top bar.
+You can also load ROMs or `.syx` banks at runtime with the **LOAD ROM** and **LOAD SYX** buttons in the strip under the keyboard.
 
 ## Bundled preset bank
 
@@ -47,10 +47,11 @@ OpenAM-SX240 ships with **Alan M Bank A** ([presets/Alan_M_SX240_Bank_A.syx](pre
 
 ![OpenAM-SX240 live parameter editing on the 16-segment VFD](docs/screenshots/param_edit.png)
 
-- 8-character 16-segment crimson-red LED `IDENTIFIER` display rendered directly from Master CPU ports `0x2600..0x2707`; click the display to open the 48-patch Bank A-F browser.
-- Full-width 2x21 signal-flow parameter matrix with tri-color glass LEDs (green toggles, yellow modes, red continuous) driven from Master ports `0x2501..0x2506`; click any cell to jump straight to that parameter, or navigate with `<`, `^/v`, `>`, `FAST/VIEW`, and the quadrature `INCREMENT` wheel.
-- Hardware-authentic `VOLUME` and `LOWER` sliders, vintage Kawai tactile keycaps (`KEY MODE`, `LOWER`, `UPPER`, `BANK A-F`, `SEQUENCER`, `TONE/SEQ. MEMORY 1-8`, `MEMORY PROTECT`, `WRITE`, `TAPE`, `EXCHANGE`, `TUNE`), horizontal spring-centered Kawai `BENDER` pitch wheel, companion ribbed `MOD` wheel with `LFO START`/`DISABLE`, and a playable 61-key C2-C7 mouse and QWERTY keyboard with patch-naming character legend.
-- Live firmware switching from the top bar between **Tauntek Enhanced OS** (dual MIDI channels, full CC control across 40+ parameters, SysEx dump/load, step sequencer) and **Stock 1984 Kawai OS**.
+- 8-character 16-segment crimson `IDENTIFIER` driven from Master ports `0x2600..0x2707`. Click the display to open the patch list.
+- Upper deck laid out like the instrument: `KAWAI`, `VOLUME` and `LOWER` sliders, `PARAMETER CURSOR`, `INCREMENT` wheel, `FAST/VIEW`, `UPPER/LOWER`, and the printed 2×21 parameter matrix on the upper right (tri-color LEDs from Master ports `0x2501..0x2506`). Click a cell, or move with the cursor keys and the wheel.
+- Lower deck laid out like the instrument: horizontal `BENDER`, `LFO START` / `DISABLE`, `KEY MODE`, `LOWER`, `UPPER`, `BANK A–F`, `SEQUENCER`, `TONE/SEQ. MEMORY 1–8`, `MEMORY PROTECT`, `WRITE`, `TAPE`, `EXCHANGE`, `TUNE`, and the striped `SX-240` mark.
+- Patch-naming legend and playable 61-key C2–C7 keyboard. ROM load, SysEx, firmware, clock sync, reboot, the parameter editor, scope, voice meters, and the extra mod slider sit in a strip under the keys, off the hardware face.
+- Live firmware switching from the strip under the keyboard between **Tauntek Enhanced OS** (dual MIDI channels, full CC control across 40+ parameters, SysEx dump/load, step sequencer) and **Stock 1984 Kawai OS**.
 - Full 8 KB battery-backed NVRAM persistence in DAW plugin state, DAW parameter automation paced through Tauntek CCs, optional DAW BPM -> hardware `CLKI` sync for the onboard sequencer, and `.syx` import/export.
 
 ## Hardware verification
