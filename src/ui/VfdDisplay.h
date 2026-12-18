@@ -17,55 +17,44 @@ public:
     static void paint(juce::Graphics& g, juce::Rectangle<float> bounds,
                       const std::array<uint8_t, 8>& vfdHi,
                       const std::array<uint8_t, 8>& vfdLo,
-                      bool poweredOn, bool lowerActive = false) {
-        // Outer recessed well + authentic crisp white silkscreen frame
-        g.setColour(juce::Colour(0xFF0A0B0D));
-        g.fillRoundedRectangle(bounds.expanded(1.5f), 3.0f);
-        g.setColour(juce::Colour(0xFFE6EAEE));
-        g.drawRoundedRectangle(bounds, 2.0f, 1.5f);
-
-        // Authentic solid white top header strip ("IDENTIFIER")
+                      bool poweredOn, bool lowerActive = false, bool emissiveOnly = false) {
         const float hdrH = 14.0f;
-        const auto hdrRect = bounds.withHeight(hdrH).reduced(1.0f, 1.0f);
-        g.setColour(juce::Colour(0xFFE8ECEF));
-        g.fillRect(hdrRect);
-        g.setColour(juce::Colour(0xFF161A1E));
-        g.setFont(juce::FontOptions(9.2f, juce::Font::bold));
-        g.drawText("IDENTIFIER", hdrRect.toNearestInt(), juce::Justification::centred, false);
-
-        // Deeply inset dark smoked-acrylic LED window (reserves clean bottom bezel strip for VALUE badge)
         const float valStripH = 12.0f;
         const auto glass = juce::Rectangle<float>(
             bounds.getX() + 4.5f, bounds.getY() + hdrH + 2.5f,
             bounds.getWidth() - 9.0f, bounds.getHeight() - hdrH - valStripH - 5.5f);
 
-        g.setColour(juce::Colour(0xFF050405));
-        g.fillRoundedRectangle(glass.expanded(1.5f), 2.5f);
-        juce::ColourGradient glassGrad(juce::Colour(0xFF1A090A), glass.getX(), glass.getY(),
-                                       juce::Colour(0xFF0A0304), glass.getX(), glass.getBottom(), false);
-        g.setGradientFill(glassGrad);
-        g.fillRoundedRectangle(glass, 2.0f);
+        if (!emissiveOnly) {
+            g.setColour(juce::Colour(0xFF070809));
+            g.fillRect(bounds.expanded(1.2f));
+            g.setColour(juce::Colour(0xFFE4E0D6));
+            g.drawRect(bounds, 1.35f);
 
-        if (poweredOn) {
-            juce::ColourGradient glow(juce::Colour(0x1EFF2A1E), glass.getCentreX(), glass.getCentreY(),
-                                      juce::Colour(0x00FF2A1E), glass.getX(), glass.getY(), true);
-            g.setGradientFill(glow);
-            g.fillRoundedRectangle(glass, 2.0f);
+            const auto hdrRect = bounds.withHeight(hdrH).reduced(1.2f, 1.2f);
+            g.setColour(juce::Colour(0xFFE7E3D8));
+            g.fillRect(hdrRect);
+            g.setColour(juce::Colour(0xFF16181C));
+            g.setFont(juce::FontOptions(8.6f, juce::Font::bold));
+            g.drawText("IDENTIFIER", hdrRect.toNearestInt(), juce::Justification::centred, false);
+
+            g.setColour(juce::Colour(0xFF050304));
+            g.fillRect(glass.expanded(1.2f));
+            juce::ColourGradient glassGrad(juce::Colour(0xFF1C0A0C), glass.getX(), glass.getY(),
+                                           juce::Colour(0xFF070203), glass.getX(), glass.getBottom(), false);
+            g.setGradientFill(glassGrad);
+            g.fillRect(glass);
         }
 
-        // Authentic diagonal glass specular reflection
-        {
+        if (!emissiveOnly) {
             juce::Graphics::ScopedSaveState clipState(g);
             g.reduceClipRegion(glass.toNearestInt());
             juce::Path sheen;
-            sheen.startNewSubPath(glass.getX() + glass.getWidth() * 0.54f, glass.getY());
+            sheen.startNewSubPath(glass.getX() + glass.getWidth() * 0.58f, glass.getY());
             sheen.lineTo(glass.getRight(), glass.getY());
-            sheen.lineTo(glass.getRight() - glass.getWidth() * 0.14f, glass.getBottom());
-            sheen.lineTo(glass.getX() + glass.getWidth() * 0.34f, glass.getBottom());
+            sheen.lineTo(glass.getRight() - glass.getWidth() * 0.18f, glass.getBottom());
+            sheen.lineTo(glass.getX() + glass.getWidth() * 0.40f, glass.getBottom());
             sheen.closeSubPath();
-            juce::ColourGradient sheenGrad(juce::Colour(0x16FFFFFF), glass.getRight(), glass.getY(),
-                                           juce::Colour(0x02FFFFFF), glass.getX() + glass.getWidth() * 0.34f, glass.getBottom(), false);
-            g.setGradientFill(sheenGrad);
+            g.setColour(juce::Colour(0x14FFFFFF));
             g.fillPath(sheen);
         }
 
@@ -78,14 +67,21 @@ public:
             tag.lineTo(indRect.getRight(), indRect.getBottom());
             tag.lineTo(indRect.getX(), indRect.getBottom());
             tag.closeSubPath();
-            const juce::Colour tagCol = poweredOn
-                ? (lowerActive ? juce::Colour(0xFFE88A20) : juce::Colour(0xFFD82B22))
-                : juce::Colour(0xFF2B1212);
-            g.setColour(tagCol);
-            g.fillPath(tag);
-            g.setColour(poweredOn ? juce::Colour(0xFFFFF0EC) : juce::Colour(0xFF552525));
-            g.setFont(juce::FontOptions(7.6f, juce::Font::bold));
-            g.drawText(lowerActive ? "LOWER" : "UPPER", indRect.toNearestInt(), juce::Justification::centred, false);
+            if (emissiveOnly) {
+                if (poweredOn) {
+                    g.setColour(lowerActive ? juce::Colour(0xFFFF9A28) : juce::Colour(0xFFFF2A1C));
+                    g.fillRect(indRect);
+                }
+            } else {
+                const juce::Colour tagCol = poweredOn
+                    ? (lowerActive ? juce::Colour(0xFFE88A20) : juce::Colour(0xFFD82B22))
+                    : juce::Colour(0xFF2B1212);
+                g.setColour(tagCol);
+                g.fillPath(tag);
+                g.setColour(poweredOn ? juce::Colour(0xFFFFF0EC) : juce::Colour(0xFF552525));
+                g.setFont(juce::FontOptions(7.2f, juce::Font::bold));
+                g.drawText(lowerActive ? "LOWER" : "UPPER", indRect.toNearestInt(), juce::Justification::centred, false);
+            }
         }
 
         // 8-character 16-segment crimson-red LED array with clean vertical margins
@@ -102,62 +98,58 @@ public:
             const juce::Rectangle<float> cell(charArea.getX() + float(pos) * cellW + cellW * 0.14f,
                                               charArea.getY(),
                                               cellW * 0.72f, cellH);
-            drawDigit16(g, cell, hi, lo);
+            drawDigit16(g, cell, hi, lo, emissiveOnly);
         }
 
-        // Subtle scanline diffuser & recessed inner lip shadow
-        g.setColour(juce::Colour(0x0A000000));
-        for (float y = glass.getY() + 2.0f; y < glass.getBottom(); y += 3.0f) {
+        if (emissiveOnly) return;
+
+        g.setColour(juce::Colour(0x10000000));
+        for (float y = glass.getY() + 2.0f; y < glass.getBottom(); y += 3.0f)
             g.drawHorizontalLine(int(y), glass.getX() + 1.0f, glass.getRight() - 1.0f);
-        }
-        g.setColour(juce::Colour(0x55000000));
+        g.setColour(juce::Colour(0x66000000));
         g.drawHorizontalLine(int(glass.getY()) + 1, glass.getX(), glass.getRight());
         g.setColour(juce::Colour(0xFF3A2426));
-        g.drawRoundedRectangle(glass, 2.0f, 0.9f);
+        g.drawRect(glass, 0.8f);
 
-        // Authentic Kawai warm yellow angled VALUE badge cleanly seated on bottom bezel below glass
-        {
-            const auto valRect = juce::Rectangle<float>(bounds.getX() + 5.0f, glass.getBottom() + 2.0f, 64.0f, 10.5f);
-            juce::Path badge;
-            badge.startNewSubPath(valRect.getX(), valRect.getY());
-            badge.lineTo(valRect.getRight() - 6.0f, valRect.getY());
-            badge.lineTo(valRect.getRight(), valRect.getBottom());
-            badge.lineTo(valRect.getX(), valRect.getBottom());
-            badge.closeSubPath();
-            g.setColour(juce::Colour(0xFFE5BC34));
-            g.fillPath(badge);
-            g.setColour(juce::Colour(0xFF1A1812));
-            g.setFont(juce::FontOptions(7.8f, juce::Font::bold));
-            g.drawText("VALUE", valRect.withTrimmedRight(5.0f).toNearestInt(), juce::Justification::centred, false);
-
-            // Subtle click-hint micro-label at bottom-right of bezel
-            g.setColour(juce::Colour(0xFF7B8590));
-            g.setFont(juce::FontOptions(7.4f, juce::Font::bold));
-            g.drawText("48-PATCH BROWSER", int(bounds.getRight() - 108.0f), int(glass.getBottom() + 1.5f),
-                       102, 11, juce::Justification::centredRight, false);
-        }
+        const auto valRect = juce::Rectangle<float>(bounds.getX() + 5.0f, glass.getBottom() + 2.0f, 58.0f, 10.0f);
+        juce::Path badge;
+        badge.startNewSubPath(valRect.getX(), valRect.getY());
+        badge.lineTo(valRect.getRight() - 6.0f, valRect.getY());
+        badge.lineTo(valRect.getRight(), valRect.getBottom());
+        badge.lineTo(valRect.getX(), valRect.getBottom());
+        badge.closeSubPath();
+        g.setColour(juce::Colour(0xFFE2B43A));
+        g.fillPath(badge);
+        g.setColour(juce::Colour(0xFF1A1812));
+        g.setFont(juce::FontOptions(7.4f, juce::Font::bold));
+        g.drawText("VALUE", valRect.withTrimmedRight(5.0f).toNearestInt(), juce::Justification::centred, false);
     }
 
 private:
     static void drawSegLine(juce::Graphics& g, juce::Point<float> a, juce::Point<float> b,
-                            float thick, bool lit) {
+                            float thick, bool lit, bool emissive) {
+        if (emissive && !lit) return;
         juce::Path p;
         p.startNewSubPath(a);
         p.lineTo(b);
+        const auto stroke = [&](juce::Colour c, float width) {
+            g.setColour(c);
+            g.strokePath(p, juce::PathStrokeType(width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        };
         if (!lit) {
-            g.setColour(juce::Colour(0xFF281113));
-            g.strokePath(p, juce::PathStrokeType(thick * 0.78f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            stroke(juce::Colour(0xFF2A1214), thick * 0.72f);
             return;
         }
-        g.setColour(juce::Colour(0x32FF2216));
-        g.strokePath(p, juce::PathStrokeType(thick * 2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(juce::Colour(0x90FF301E));
-        g.strokePath(p, juce::PathStrokeType(thick * 1.42f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(juce::Colour(0xFFFFB29E));
-        g.strokePath(p, juce::PathStrokeType(thick * 0.62f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (emissive) {
+            stroke(juce::Colour(0xFFFF2418), thick * 1.7f);
+            stroke(juce::Colour(0xFFFFF1EA), thick * 0.55f);
+            return;
+        }
+        stroke(juce::Colour(0xFFFF3A28), thick * 1.15f);
+        stroke(juce::Colour(0xFFFFD2C6), thick * 0.42f);
     }
 
-    static void drawDigit16(juce::Graphics& g, juce::Rectangle<float> r, uint8_t hi, uint8_t lo) {
+    static void drawDigit16(juce::Graphics& g, juce::Rectangle<float> r, uint8_t hi, uint8_t lo, bool emissive) {
         const float slant = r.getWidth() * 0.065f;
         const float xL = r.getX();
         const float xM = r.getCentreX();
@@ -177,7 +169,7 @@ private:
             const bool wantLit = (pass == 1);
             const auto seg = [&](bool bit, juce::Point<float> p1, juce::Point<float> p2) {
                 if (bit == wantLit)
-                    drawSegLine(g, p1, p2, t, wantLit);
+                    drawSegLine(g, p1, p2, t, wantLit, emissive);
             };
 
             seg((hi & 0x02) != 0, pt(xL + pad, yT),       pt(xM - pad * 0.5f, yT));

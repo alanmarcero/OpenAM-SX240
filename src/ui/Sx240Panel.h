@@ -10,13 +10,15 @@
 
 namespace sx240ui {
 
-// Complete 1:1 hardware-authentic 1984 Kawai SX-240 interactive front panel & 61-key keyboard.
-// Every LED and every 16-segment display character reflects the live emulated Master 8031 I/O ports.
+// 1984 Kawai SX-240 front panel measured from the instrument: wood cheeks, upper-right
+// parameter matrix, and the performance controls that are actually on the face.
+// Every LED and every 16-segment display character reflects the live Master 8031 ports.
 class Sx240Panel : public juce::Component, private juce::Timer {
 public:
-    static constexpr int kLogicalW = 1440;
-    static constexpr int kLogicalH = 750;
-    static constexpr int kNoKbH    = 525;
+    static constexpr int kLogicalW = 1520;
+    static constexpr int kLogicalH = 722;
+    static constexpr int kNoKbH    = 498;
+    static constexpr int kUtilH    = 34;
 
     explicit Sx240Panel(OpenAmSx240Processor& proc);
     ~Sx240Panel() override;
@@ -26,7 +28,9 @@ public:
 
     void setQwertyEnabled(bool enabled) noexcept { qwertyEnabled_ = enabled; setWantsKeyboardFocus(enabled); }
     void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
-    void setKeyboardVisible(bool visible) { keyboardVisible_ = visible; repaint(); }
+    void setKeyboardVisible(bool visible);
+    // Empty when the face, hit targets, and the volume / key / mod paths check out.
+    juce::String runGeometrySelfTest();
     bool isKeyboardVisible() const noexcept { return keyboardVisible_; }
     int currentLogicalH() const noexcept { return keyboardVisible_ ? kLogicalH : kNoKbH; }
 
@@ -71,11 +75,10 @@ private:
     void timerCallback() override;
     void buildGeometry();
     void buildSurfaceCache();
+    void placeUtilityStrip();
+    float utilStripY() const;
 
-    // Drawing helpers
-    void paintTopBar(juce::Graphics& g);
     void paintRearLegend(juce::Graphics& g);
-    void paintMainDeck(juce::Graphics& g);
     void paintKawaiLogo(juce::Graphics& g, juce::Rectangle<float> r);
     void paintSx240Logo(juce::Graphics& g, juce::Rectangle<float> r);
     void paintFaderSection(juce::Graphics& g);
@@ -83,13 +86,15 @@ private:
     void paintDataWheel(juce::Graphics& g);
     void paintMemProtectSwitch(juce::Graphics& g);
     void paintParameterMatrix(juce::Graphics& g);
-    void paintBottomKeyboardDeck(juce::Graphics& g);
     void paintPitchBender(juce::Graphics& g);
     void paintModWheel(juce::Graphics& g);
     void paintNamingStrip(juce::Graphics& g);
     void paintKeyboard(juce::Graphics& g);
+    void paintUtilityStrip(juce::Graphics& g);
     void paintLed(juce::Graphics& g, juce::Point<float> c, float radius, bool on, juce::Colour onColor);
     void paintHwButton(juce::Graphics& g, const HwButton& b, bool pressed, bool hovered);
+    void paintEmitters(juce::Graphics& g) const;
+    void addEmissiveBloom(juce::Image& frame);
 
     // Hit testing & coordinate conversion
     juce::Point<float> toLogical(juce::Point<float> p) const;
@@ -108,12 +113,15 @@ private:
     OpenAmSx240Processor::UiSnapshot snap_;
     std::optional<OpenAmSx240Processor::UiSnapshot> snapshotOverride_;
 
-    // Pre-rendered chassis surface (charcoal micro-grain steel + brushed bronze cheeks)
+    // Charcoal faceplate and walnut end cheeks. Bloom buffers are emissive pixels only.
     juce::Image surfaceCache_;
+    juce::Image frameImage_;
+    juce::Image bloomSrc_;
+    juce::Image bloomTmp_;
 
-    // Layout geometry in logical coordinates (1440 x 750)
-    juce::Rectangle<float> topBarRect_;
     juce::Rectangle<float> vfdRect_;
+    juce::Rectangle<float> kawaiLogoRect_;
+    juce::Rectangle<float> sxLogoRect_;
     juce::Rectangle<float> wheelRect_;
     juce::Rectangle<float> volSliderRect_;
     juce::Rectangle<float> lowerSliderRect_;

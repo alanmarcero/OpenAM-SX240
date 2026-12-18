@@ -445,6 +445,18 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         tmpSess.deleteFile();
     }
 
+    {
+        std::unique_ptr<OpenAmSx240Editor> ed(static_cast<OpenAmSx240Editor*>(proc.createEditor()));
+        check(ed != nullptr, "Geometry editor creates");
+        if (ed) {
+            ed->setKeyboardVisible(true);
+            const int chromeH = OpenAmSx240Editor::kToolbarH + OpenAmSx240Editor::kHoverH;
+            ed->setSize(sx240ui::Sx240Panel::kLogicalW, sx240ui::Sx240Panel::kLogicalH + chromeH);
+            const auto report = ed->panel().runGeometrySelfTest();
+            check(report.isEmpty(), report.toRawUTF8());
+        }
+    }
+
     // 6. Phase 1 & 3: QWERTY default OFF, collapsible keyboard, overlays open/paint/close cleanly
     {
         std::unique_ptr<OpenAmSx240Editor> ed(static_cast<OpenAmSx240Editor*>(proc2.createEditor()));
