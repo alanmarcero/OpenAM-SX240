@@ -347,7 +347,7 @@ void Sx240Panel::buildGeometry() {
     volSliderRect_ = { 56.0f, 60.0f, 24.0f, 102.0f };
     lowerSliderRect_ = { 124.0f, 60.0f, 24.0f, 102.0f };
     wheelRect_ = { 248.0f, 52.0f, 82.0f, 82.0f };
-    vfdRect_ = { 400.0f, 30.0f, 272.0f, 152.0f };
+    vfdRect_ = { 396.0f, 34.0f, 284.0f, 104.0f };
     sxLogoRect_ = { 988.0f, 222.0f, 470.0f, 76.0f };
     benderRect_ = { 48.0f, 304.0f, 126.0f, 44.0f };
     memProtectRect_ = { 988.0f, 306.0f, 64.0f, 78.0f };

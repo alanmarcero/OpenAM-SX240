@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 namespace sx240ui {
@@ -84,26 +85,27 @@ public:
             }
         }
 
-        // 8-character 16-segment crimson-red LED array with clean vertical margins
-        const auto charArea = juce::Rectangle<float>(
-            glass.getX() + 14.0f, glass.getY() + 16.5f,
-            glass.getWidth() - 28.0f, glass.getHeight() - 21.5f);
-        const float cellW = charArea.getWidth() / 8.0f;
-        const float cellH = charArea.getHeight();
+        // 8 characters, kept near the real VFD aspect (about 1 : 1.5) and centered
+        // in the glass. Stretching them to the full window turns the segments into
+        // hairlines and the patch name stops reading.
+        const float cellW = (glass.getWidth() - 8.0f) / 8.0f;
+        const float glyphW = cellW * 0.86f;
+        const float glyphH = std::min(glass.getHeight() - 16.0f, glyphW * 1.52f);
+        const float rowY = glass.getY() + (glass.getHeight() - glyphH) * 0.58f;
+        const float rowX = glass.getX() + 4.0f;
 
         for (int pos = 0; pos < 8; ++pos) {
             const int col = 7 - pos;
             const uint8_t hi = poweredOn ? vfdHi[col] : 0;
             const uint8_t lo = poweredOn ? vfdLo[col] : 0;
-            const juce::Rectangle<float> cell(charArea.getX() + float(pos) * cellW + cellW * 0.14f,
-                                              charArea.getY(),
-                                              cellW * 0.72f, cellH);
+            const juce::Rectangle<float> cell(rowX + float(pos) * cellW + (cellW - glyphW) * 0.5f,
+                                              rowY, glyphW, glyphH);
             drawDigit16(g, cell, hi, lo, emissiveOnly);
         }
 
         if (emissiveOnly) return;
 
-        g.setColour(juce::Colour(0x10000000));
+        g.setColour(juce::Colour(0x08000000));
         for (float y = glass.getY() + 2.0f; y < glass.getBottom(); y += 3.0f)
             g.drawHorizontalLine(int(y), glass.getX() + 1.0f, glass.getRight() - 1.0f);
         g.setColour(juce::Colour(0x66000000));
@@ -126,39 +128,57 @@ public:
     }
 
 private:
+    static void fillSegment(juce::Graphics& g, juce::Point<float> a, juce::Point<float> b, float thick) {
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 0.4f) return;
+        const float px = -dy / len * thick * 0.5f;
+        const float py = dx / len * thick * 0.5f;
+        const float ex = dx / len * thick * 0.42f;
+        const float ey = dy / len * thick * 0.42f;
+        juce::Path path;
+        path.startNewSubPath(a.x + px, a.y + py);
+        path.lineTo(a.x - ex, a.y - ey);
+        path.lineTo(a.x - px, a.y - py);
+        path.lineTo(b.x - px, b.y - py);
+        path.lineTo(b.x + ex, b.y + ey);
+        path.lineTo(b.x + px, b.y + py);
+        path.closeSubPath();
+        g.fillPath(path);
+    }
+
     static void drawSegLine(juce::Graphics& g, juce::Point<float> a, juce::Point<float> b,
                             float thick, bool lit, bool emissive) {
         if (emissive && !lit) return;
-        juce::Path p;
-        p.startNewSubPath(a);
-        p.lineTo(b);
-        const auto stroke = [&](juce::Colour c, float width) {
-            g.setColour(c);
-            g.strokePath(p, juce::PathStrokeType(width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        };
         if (!lit) {
-            stroke(juce::Colour(0xFF2A1214), thick * 0.72f);
+            g.setColour(juce::Colour(0xFF16090B));
+            fillSegment(g, a, b, thick * 0.62f);
             return;
         }
         if (emissive) {
-            stroke(juce::Colour(0xFFFF2418), thick * 1.7f);
-            stroke(juce::Colour(0xFFFFF1EA), thick * 0.55f);
+            g.setColour(juce::Colour(0xFFFF2C18));
+            fillSegment(g, a, b, thick);
+            g.setColour(juce::Colour(0xFFFFF0E8));
+            fillSegment(g, a, b, thick * 0.28f);
             return;
         }
-        stroke(juce::Colour(0xFFFF3A28), thick * 1.15f);
-        stroke(juce::Colour(0xFFFFD2C6), thick * 0.42f);
+        g.setColour(juce::Colour(0xFFE02418));
+        fillSegment(g, a, b, thick);
+        g.setColour(juce::Colour(0xFFFFCDBF));
+        fillSegment(g, a, b, thick * 0.34f);
     }
 
     static void drawDigit16(juce::Graphics& g, juce::Rectangle<float> r, uint8_t hi, uint8_t lo, bool emissive) {
-        const float slant = r.getWidth() * 0.065f;
+        const float slant = r.getHeight() * 0.07f;
         const float xL = r.getX();
         const float xM = r.getCentreX();
         const float xR = r.getRight();
         const float yT = r.getY();
         const float yM = r.getCentreY();
         const float yB = r.getBottom();
-        const float pad = std::max(1.4f, r.getWidth() * 0.09f);
-        const float t = std::max(1.8f, r.getWidth() * 0.11f);
+        const float t = std::clamp(r.getWidth() * 0.172f, 2.5f, 5.4f);
+        const float pad = t * 0.62f;
 
         const auto pt = [&](float x, float y) -> juce::Point<float> {
             const float ny = (yB - y) / std::max(1.0f, r.getHeight());
