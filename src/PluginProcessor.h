@@ -263,6 +263,7 @@ private:
     void handleMidiMessageLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt);
     void emitOutgoingMidi(juce::MidiBuffer& midiMessages);
     void publishUiSnapshotLocked();
+    bool loadBundledPatch(int slotIndex);
     juce::MemoryBlock capturePatchStateBlock();
     void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
     void updateLatencyOnMessageThread();

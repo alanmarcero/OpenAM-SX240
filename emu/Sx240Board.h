@@ -52,6 +52,9 @@ public:
     static constexpr double kCpuClockHz = 12000000.0;
     static constexpr double kMachineCyclesPerSec = 1000000.0; // 12 MHz / 12 = 1.0 MHz (1 us/cycle)
     static constexpr int kMasterInt0PeriodUs = 1000;          // 1.0 kHz display/encoder scan tick
+    static constexpr size_t kPatchBytes = 70;
+    static constexpr size_t kPatchFrameBytes = 146;           // F0 40 7E 06 <slot> <140 nibbles> F7
+    static constexpr int kNumPatches = 48;
 
     Sx240Board();
 
@@ -182,6 +185,13 @@ public:
 
     // Utility: load a 16KB or 32KB (0x4000 offset 27C256) EPROM file cleanly
     static bool readEpromFile(const std::string& path, size_t expectedSize, std::vector<uint8_t>& out);
+
+    // Patch SysEx / NVRAM helpers shared with the plugin and tests
+    static uint8_t computePatchChecksum(const uint8_t patch70[kPatchBytes]) noexcept;
+    static bool unpackPatchSysexFrame(const uint8_t* frame146, size_t size,
+                                      uint8_t outPatch70[kPatchBytes],
+                                      uint8_t* outSlot = nullptr) noexcept;
+    static std::string decodePatchName(const uint8_t patch70[kPatchBytes]);
 
 private:
     Cpu8051 master_;

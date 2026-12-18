@@ -21,6 +21,7 @@ jobs:
         run: |
           ./build-tests/test_8051
           ./build-tests/test_analog_circuits
+          ./build-tests/test_presets
 
   build:
     strategy:
@@ -63,6 +64,7 @@ jobs:
           }
           run_bin test_8051
           run_bin test_analog_circuits
+          run_bin test_presets
 
       - name: Package Windows artifacts
         if: runner.os == 'Windows'
