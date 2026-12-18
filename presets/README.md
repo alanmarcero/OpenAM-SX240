@@ -14,7 +14,7 @@ Original user-authored patch bank by Alan Marcero, licensed under the repository
 
 ## Usage
 
-- **In the plugin:** Embedded at build time and pinned as the read-only **Alan M Bank A** bank at the top of the Patch & Bank Browser. Clicking a patch loads that single patch into the active NVRAM slot without overwriting the other 47 slots. When no user-supplied `factpres.syx` or `patches1.syx` (and no saved state) is present at startup, NVRAM is automatically seeded with `Alan_M_SX240_Bank_A.syx`.
+- **In the plugin:** Embedded at build time and pinned as the read-only **Alan M Bank A** bank at the top of the Patch & Bank Browser. Clicking a patch loads that single patch into the active NVRAM slot without overwriting the other 47 slots. On fresh boot with no saved state, NVRAM is automatically seeded with `Alan_M_SX240_Bank_A.syx` (even when `factpres.syx` or `patches1.syx` is present on disk; the discovered factory bank remains available as a read-only **Kawai Factory** bank in the browser).
 - **Full bank / hardware:** Load `Alan_M_SX240_Bank_A.syx` via **LOAD .SYX** in the top bar, or transmit it over 31,250 bps MIDI IN to a Tauntek-equipped Kawai SX-240 with **MEMORY PROTECT** released (~50 ms pacing per frame).
 
 ## Patch list

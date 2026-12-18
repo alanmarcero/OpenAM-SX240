@@ -6,6 +6,7 @@
 #include "PluginProcessor.h"
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <optional>
 
@@ -229,6 +230,46 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             && banks[1].patches.size() == 48;
         check(hasBundledFirst,
               "Phase 1: PatchBankManager exposes read-only Alan M Bank A (48) ahead of NVRAM (48) and User banks");
+
+        juce::File discoveredFactSyx;
+        {
+            const auto exeDir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+            const juce::File dirs[] = {
+                exeDir.getChildFile("roms"),
+                exeDir,
+                juce::File::getCurrentWorkingDirectory().getChildFile("roms"),
+                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                    .getChildFile("OpenAM-SX240").getChildFile("roms"),
+                juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads")
+            };
+            for (const auto& d : dirs) {
+                for (const char* name : { "factpres.syx", "patches1.syx" }) {
+                    const auto candidate = d.getChildFile(name);
+                    if (candidate.existsAsFile() && candidate.getSize() > 0) {
+                        discoveredFactSyx = candidate;
+                        break;
+                    }
+                }
+                if (discoveredFactSyx.existsAsFile()) break;
+            }
+        }
+        if (discoveredFactSyx.existsAsFile()) {
+            const size_t expectedSyx = size_t(sx240::Sx240Board::kNumPatches) * sx240::Sx240Board::kPatchFrameBytes;
+            const bool hasKawaiFactory = banks.size() >= 4
+                && banks[2].id == "factory_kawai"
+                && banks[2].name == "Kawai Factory (" + discoveredFactSyx.getFileName() + ")"
+                && banks[2].kind == suite::BankKind::Factory
+                && banks[2].readOnly
+                && (size_t(discoveredFactSyx.getSize()) < expectedSyx || banks[2].patches.size() == 48);
+            check(hasKawaiFactory,
+                  "Phase 1: PatchBankManager exposes discovered factpres.syx/patches1.syx as read-only factory_kawai");
+            if (hasKawaiFactory) {
+                check(!proc.renameUserPatchBank("factory_kawai", "Renamed")
+                      && !proc.deleteUserPatchBank("factory_kawai"),
+                      "Phase 1: Discovered factory_kawai bank cannot be renamed or deleted");
+            }
+        }
+
         if (hasBundledFirst) {
             const auto bundledId = banks[0].id;
             const auto bundledPatch = banks[0].patches[0];
@@ -250,6 +291,100 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
                   && !proc.patchManager().banks().empty()
                   && proc.patchManager().banks()[0].name == "Alan M Bank A",
                   "Phase 1: Loading a bundled patch updates only the active NVRAM slot and preserves bank order");
+
+            const auto& postBanks = proc.patchManager().banks();
+            if (discoveredFactSyx.existsAsFile() && postBanks.size() >= 4
+                && postBanks[2].id == "factory_kawai" && !postBanks[2].patches.empty()) {
+                const auto factPatch = postBanks[2].patches[0];
+                check(proc.loadPatchRecord(factPatch),
+                      "Phase 1: Loading a discovered factory_kawai patch succeeds");
+                const auto afterFact = proc.getAllPatchNames();
+                bool factOthersIntact = true;
+                for (int i = 0; i < 48; ++i) {
+                    if (i != activeSlot && afterFact[size_t(i)] != nextNames[size_t(i)]) factOthersIntact = false;
+                }
+                check(juce::String(afterFact[size_t(activeSlot)]).trim()
+                          == factPatch.name.fromFirstOccurrenceOf(" ", false, false)
+                      && factOthersIntact,
+                      "Phase 1: Loading a factory_kawai patch updates only the active NVRAM slot");
+            }
+        }
+
+        // Fresh boot NVRAM seeding with Alan M Bank A, frame-0 toolbar sync, program stepping,
+        // loadSysexFile() hw_nvram refresh, and setStateInformation() overriding startup NVRAM.
+        {
+            auto freshPtr = std::make_unique<OpenAmSx240Processor>();
+            auto& fresh = *freshPtr;
+            fresh.prepareToPlay(48000.0, 256);
+            const auto freshNames = fresh.getAllPatchNames();
+            const auto& freshBanks = fresh.patchManager().banks();
+            check(fresh.getCurrentProgram() == 0
+                  && fresh.getProgramName(0) == "A-1 BA01A101"
+                  && freshNames[0] == "BA01A101"
+                  && freshBanks.size() >= 2 && freshBanks[1].id == "hw_nvram"
+                  && freshBanks[1].patches.size() == 48
+                  && freshBanks[1].patches[0].name == "A-1 BA01A101"
+                  && fresh.patchManager().recents().isEmpty()
+                  && !fresh.lastSessionForTesting().isDirty(),
+                  "Startup: Fresh processor boots at program 0 with Alan M Bank A (BA01A101) cleanly");
+            if (fresh.getUiSnapshot().romsLoaded) {
+                check(fresh.getUiSnapshot().vfdAscii == "BA01A101",
+                      "Startup: Fresh processor VFD displays BA01A101 with live ROMs");
+            }
+            {
+                std::unique_ptr<OpenAmSx240Editor> freshEd(static_cast<OpenAmSx240Editor*>(fresh.createEditor()));
+                juce::String toolbarPatchText;
+                for (int i = 0; freshEd && i < freshEd->getNumChildComponents() && toolbarPatchText.isEmpty(); ++i) {
+                    const auto* child = freshEd->getChildComponent(i);
+                    for (int j = 0; j < child->getNumChildComponents(); ++j) {
+                        if (const auto* btn = dynamic_cast<const juce::TextButton*>(child->getChildComponent(j));
+                            btn != nullptr && btn->getTitle() == "Patch Browser") {
+                            toolbarPatchText = btn->getButtonText();
+                            break;
+                        }
+                    }
+                }
+                check(toolbarPatchText == "A-1 BA01A101  v",
+                      "Startup: Editor frame 0 toolbar displays 'A-1 BA01A101  v' before first timer tick");
+            }
+
+            fresh.setCurrentProgram(1);
+            check(fresh.getCurrentProgram() == 1 && fresh.getProgramName(1) == "A-2 BA01A102",
+                  "Startup: setCurrentProgram(1) selects Alan M Bank A A-2 BA01A102");
+            fresh.setCurrentProgram(47);
+            check(fresh.getCurrentProgram() == 47 && fresh.getProgramName(47) == "F-8 PLJP0864",
+                  "Startup: setCurrentProgram(47) selects Alan M Bank A F-8 PLJP0864");
+
+            juce::MemoryBlock altSyxBytes;
+            const size_t frameBytes = sx240::Sx240Board::kPatchFrameBytes;
+            const size_t bankBytes = size_t(sx240::Sx240Board::kNumPatches) * frameBytes;
+            const bool loadedAlt = syxFile.loadFileAsData(altSyxBytes) && altSyxBytes.getSize() >= bankBytes;
+            check(loadedAlt, "Startup: Exported 48-patch SysEx bank loaded for state-override check");
+            if (loadedAlt) {
+                // Copy slot 47 (PLJP0864) into slot 0 so the test works with or without factpres.syx.
+                auto* dst = static_cast<uint8_t*>(altSyxBytes.getData());
+                std::memcpy(dst, dst + 47 * frameBytes, frameBytes);
+                dst[4] = 0;
+                const auto altSyxFile = tmpDir.getChildFile("alt_slot0.syx");
+                altSyxFile.replaceWithData(altSyxBytes.getData(), altSyxBytes.getSize());
+
+                auto altProcPtr = std::make_unique<OpenAmSx240Processor>();
+                auto& altProc = *altProcPtr;
+                altProc.prepareToPlay(48000.0, 256);
+                check(altProc.loadSysexFile(altSyxFile)
+                      && altProc.getProgramName(0) == "A-1 PLJP0864"
+                      && altProc.patchManager().banks()[1].patches[0].name == "A-1 PLJP0864",
+                      "Phase 1: loadSysexFile refreshes hw_nvram bank in PatchBankManager");
+                altProc.setCurrentProgram(3);
+                juce::MemoryBlock altState;
+                altProc.getStateInformation(altState);
+
+                fresh.setStateInformation(altState.getData(), int(altState.getSize()));
+                check(fresh.getCurrentProgram() == 3
+                      && fresh.getProgramName(0) == "A-1 PLJP0864"
+                      && fresh.patchManager().banks()[1].patches[0].name == "A-1 PLJP0864",
+                      "Startup: setStateInformation overrides startup NVRAM and refreshes hw_nvram");
+            }
         }
         tmpDir.deleteRecursively();
     }
