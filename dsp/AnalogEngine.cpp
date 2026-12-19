@@ -547,6 +547,7 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
 
         const double prevP1 = voice.dco1Phase;
         const double prevP2 = voice.dco2Phase;
+        const int prevSubFlip = voice.subFlipFlop;
         voice.dco1Phase += dt1;
         if (voice.dco1Phase >= 1.0) {
             voice.dco1Phase -= 1.0;
@@ -603,78 +604,82 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
             }
         }
 
-        // ======================== CIRCUIT-LEVEL DCO-1, DCO-2 & BRASS ========================
-        const double p1 = voice.dco1Phase;
-        const double p2 = voice.dco2Phase;
-
-        // DCO-1 linear unipolar ramp (0..4.008 V * slopeRatio; reset via 2SA564R Q10-17)
-        const double vSaw = (sawOn && dt1 > 0.0)
-            ? ((p1 - 0.5 * polyBlep4(p1, dt1)) * voice.smoothSlopeRatio * kSawPeakV)
-            : 0.0;
-
-        // Pulse comparator (+ = V_saw, - = PW1): -13.5 V for p1 < dutyLow, +13.5 V otherwise (no 998 cutoff)
-        const double rawComp = (dutyLow <= 0.0 || dt1 <= 0.0) ? 1.0 : -bandlimitedPulse(p1, dt1, dutyLow);
-        const double vPlsTh = rawComp * kPlsThevScale;
-
-        // Sub-oscillator (CD4013 /2, 0..5 V; held at 0 V when OFF)
-        double vSub = 0.0;
-        if (subOn && dt1 > 0.0) {
-            const double subPhase = 0.5 * p1 + ((voice.subFlipFlop > 0) ? 0.0 : 0.5);
-            vSub = 2.5 + 2.5 * bandlimitedPulse(subPhase, 0.5 * dt1, 0.5);
-        }
-
-        // DCO-2 (8253 Mode 3, 0..5 V at exact odd/even divisor duty)
-        const double vDco2 = (dco2On && dt2 > 0.0)
-            ? (2.5 + 2.5 * bandlimitedPulse(p2, dt2, dco2Duty))
-            : 0.0;
-
-        // BRASS 4x-oversampled piecewise-linear 1SS133 wired-AND clamp into 56k / 83k
-        double gBr = kGBrassOff;
-        double iBr = 0.0;
-        if (brassOn) {
-            constexpr double kOs4Weights[4] = { 0.15, 0.35, 0.35, 0.15 };
-            const double dt1Sub = 0.25 * dt1;
-            const double dt2Sub = 0.25 * dt2;
-            const double vOc = brassOpenCircuitV(voice.mixerCapV);
-            double p1Sub = prevP1;
-            double p2Sub = prevP2;
-            gBr = 0.0;
-            for (int s = 0; s < 4; ++s) {
-                p1Sub += dt1Sub;
-                if (p1Sub >= 1.0) p1Sub -= 1.0;
-                p2Sub += dt2Sub;
-                if (p2Sub >= 1.0) p2Sub -= 1.0;
-                const double vSawSub = (dt1Sub > 0.0)
-                    ? ((p1Sub - 0.5 * polyBlep4(p1Sub, dt1Sub)) * voice.smoothSlopeRatio * kSawPeakV)
-                    : 0.0;
-                const double vDco2Sub = (dt2Sub > 0.0)
-                    ? (2.5 + 2.5 * bandlimitedPulse(p2Sub, dt2Sub, dco2Duty))
-                    : 0.0;
-                const MixerNode br = evalBrassClamp(vSawSub, vDco2Sub, vOc);
-                gBr += kOs4Weights[s] * br.g;
-                iBr += kOs4Weights[s] * br.i;
-            }
-        }
-
-        // Exact passive mixer nodal solver (mS/mA/V) + shared 10 uF AC-coupling cap
+        // ======================== CIRCUIT-LEVEL DCO-1, DCO-2, BRASS & MIXER ========================
+        // Evaluate all oscillator sources, the 1SS133 BRASS wired-AND clamp, and the passive mixer
+        // on the SSM2044's exact oversampled sub-sample grid so every waveform shares the filter's
+        // dn_ halfband phase response and >106 dB ultrasonic stopband (zero relative group delay).
+        const int os = voice.vcf.oversampleFactor();
+        const double invOs = 1.0 / double(os);
+        const double dtSub = dt * invOs;
+        const double dt1Sub = dt1 * invOs;
+        const double dt2Sub = dt2 * invOs;
+        const double pwCurrent = kGPw * pwV;
         const double noiseLvl = isSideC ? smoothLowerNoise_ : smoothUpperNoise_;
-        double gDc = kGAlwaysOn + gBr;
-        double iDc = kGPw * pwV + kGPls * vPlsTh + kGSub * (vSub * kSubDiv)
-                   + kNoiseCurrentScale * noiseLvl * analogNoise + iBr;
-        if (sawOn) {
-            gDc += kGSaw;
-            iDc += kGSaw * (0.5 * vSaw);
+        const double noiseCurrent = kNoiseCurrentScale * noiseLvl * analogNoise;
+        const double vcfSeed = analogNoise * 4e-5; // seeds self-oscillation at Res=99
+        const bool needSaw = sawOn || brassOn;
+        const bool needDco2 = dco2On || brassOn;
+        double subVcf[4]{};
+
+        for (int s = 0; s < os; ++s) {
+            const double frac = double(s + 1) * invOs;
+            double p1Sub = prevP1 + dt1 * frac;
+            int subFlip = prevSubFlip;
+            if (p1Sub >= 1.0) {
+                p1Sub -= 1.0;
+                subFlip = -subFlip;
+            }
+            double p2Sub = prevP2 + dt2 * frac;
+            if (p2Sub >= 1.0) {
+                p2Sub -= 1.0;
+            }
+
+            // DCO-1 linear unipolar ramp (0..4.008 V * slopeRatio; reset via 2SA564R Q10-17)
+            const double vSaw = (needSaw && dt1Sub > 0.0)
+                ? ((p1Sub - 0.5 * polyBlep4(p1Sub, dt1Sub)) * voice.smoothSlopeRatio * kSawPeakV)
+                : 0.0;
+
+            // Pulse comparator (+ = V_saw, - = PW1): -13.5 V for p1 < dutyLow, +13.5 V otherwise
+            const double rawComp = (dutyLow <= 0.0 || dt1Sub <= 0.0)
+                ? 1.0
+                : -bandlimitedPulse(p1Sub, dt1Sub, dutyLow);
+            const double vPlsTh = rawComp * kPlsThevScale;
+
+            // Sub-oscillator (CD4013 /2, 0..5 V; held at 0 V when OFF)
+            double vSub = 0.0;
+            if (subOn && dt1Sub > 0.0) {
+                const double subPhase = 0.5 * p1Sub + ((subFlip > 0) ? 0.0 : 0.5);
+                vSub = 2.5 + 2.5 * bandlimitedPulse(subPhase, 0.5 * dt1Sub, 0.5);
+            }
+
+            // DCO-2 (8253 Mode 3, 0..5 V at exact odd/even divisor duty)
+            const double vDco2 = (needDco2 && dt2Sub > 0.0)
+                ? (2.5 + 2.5 * bandlimitedPulse(p2Sub, dt2Sub, dco2Duty))
+                : 0.0;
+
+            // Piecewise-linear 1SS133 BRASS wired-AND clamp into 56k / 83k
+            const MixerNode br = brassOn
+                ? evalBrassClamp(vSaw, vDco2, brassOpenCircuitV(voice.mixerCapV))
+                : MixerNode{ kGBrassOff, 0.0 };
+
+            // Exact passive mixer nodal solver (mS/mA/V) + shared 10 uF AC-coupling cap
+            double gDc = kGAlwaysOn + br.g;
+            double iDc = pwCurrent + kGPls * vPlsTh + kGSub * (vSub * kSubDiv) + noiseCurrent + br.i;
+            if (sawOn) {
+                gDc += kGSaw;
+                iDc += kGSaw * (0.5 * vSaw);
+            }
+            if (dco2On) {
+                gDc += kGDco2;
+                iDc += kGDco2 * (vDco2 * kDco2Div);
+            }
+            const double vTh = iDc / gDc;
+            const double tauSec = (1.0 / gDc + kRAcLoad) * kMixerCapSecPerK;
+            voice.mixerCapV += (vTh - voice.mixerCapV) * (dtSub / (tauSec + dtSub));
+            flushDenormal(voice.mixerCapV);
+            const double vMix = (iDc + kGAcLoad * voice.mixerCapV) / (gDc + kGAcLoad);
+            subVcf[s] = (vMix - voice.mixerCapV) * kMixerToVcfScale + vcfSeed;
         }
-        if (dco2On) {
-            gDc += kGDco2;
-            iDc += kGDco2 * (vDco2 * kDco2Div);
-        }
-        const double vTh = iDc / gDc;
-        const double tauSec = (1.0 / gDc + kRAcLoad) * kMixerCapSecPerK;
-        voice.mixerCapV += (vTh - voice.mixerCapV) * (dt / (tauSec + dt));
-        flushDenormal(voice.mixerCapV);
-        const double vMix = (iDc + kGAcLoad * voice.mixerCapV) / (gDc + kGAcLoad);
-        const double vcfSignal = (vMix - voice.mixerCapV) * kMixerToVcfScale;
 
         // ======================== CIRCUIT-LEVEL SSM2044 4-POLE VCF ========================
         // Ultra-slow per-IC SSM2044 thermal wander (+/- 0.7 cents over 13..29s prime periods, zero std::sin!)
@@ -690,8 +695,8 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
         const double cutoffHz = std::max(12.0, 30.7707 * fastExp2(totalCounts * (1.0 / 25.4))
                                              * voice.cutoffTol * thermalDrift);
 
-        // Micro-volt thermal noise seeds self-oscillation at Res=99; -1 flip gives falling dry sawtooth
-        const double filtered = -voice.vcf.process(vcfSignal + analogNoise * 4e-5, cutoffHz, voice.smoothRes);
+        // -1 flip gives falling dry sawtooth
+        const double filtered = -voice.vcf.processOversampled(subVcf, cutoffHz, voice.smoothRes);
 
         // ======================== DUAL-PNP 2SA798 PER-VOICE VCA ========================
         const double vcaIn = voice.vcaInHp.processFixed(filtered);

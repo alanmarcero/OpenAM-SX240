@@ -642,9 +642,10 @@ int main() {
         check(brsRms > 0.05 && brsDc < 5e-3,
               "BRASS 4x-OS wired-AND renders clean level with DCO-2 direct switch OFF and low DC");
 
-        // 4e) C6 (1049.32 Hz) linear sawtooth 1x PolyBLEP4 aliasing cleanliness.
-        // With flat-passband HalfbandCascade (no legacy OS droop), ultrasonic h=24 (22.8 kHz) matches
-        // raw 1x PolyBLEP4 sinc^4 (-45.0 dBc raw / -58.9 dBc post i42Lp + mainLp).
+        // 4e) C6 (1049.32 Hz) linear sawtooth 4x PolyBLEP4 + SSM2044 HalfbandCascade aliasing cleanliness.
+        // Every alias <= 20 kHz is crushed below -80 dBc (+16..20 dB cleaner than 1x PolyBLEP4, with zero
+        // sinc^4 passband droop); only h=23 (24.13 kHz -> 23.87 kHz) sits inside the 0.45..0.55*fs halfband
+        // transition band (-47.5 dBc, 134 Hz below Nyquist).
         eng.setSampleRate(48000.0);
         VoiceBoardState hwC6 = makeNeutralHw();
         hwC6.dco1Div.fill(953);   // C6 = 1049.32 Hz (4.000 MHz / 4 / 953)
@@ -681,8 +682,8 @@ int main() {
         const double c6Alias17k = toDbc(c6Worst17k);
         std::printf("    DCO-1 Linear Saw C6 (1049.32 Hz) worst folded alias: all=%.1f dBc, <=20kHz=%.1f dBc, <=17kHz=%.1f dBc\n",
                     c6AliasAll, c6Alias20k, c6Alias17k);
-        check(c6Alias17k < -68.0 && c6Alias20k < -63.0 && c6AliasAll < -56.0,
-              "DCO-1 PolyBLEP4 keeps C6 linear sawtooth aliasing below -68 (<=17k), -63 (<=20k), and -56 dBc (all)");
+        check(c6Alias17k < -80.0 && c6Alias20k < -80.0 && c6AliasAll < -46.0,
+              "DCO-1 4x PolyBLEP4 + halfband keeps C6 aliases below -80 (<=20k) and -46 dBc (Nyquist transition)");
 
         // 4f) Avalanche Noise RMS invariance between 44.1 kHz and 96 kHz
         double nRms44 = 0.0, nRms96 = 0.0;
@@ -721,6 +722,25 @@ int main() {
         }
         std::printf("    SSM2044 +/-100 extreme alternating drive: maxAbs=%.3f ok=%s\n", maxAbs, ssmExtOk ? "YES" : "NO");
         check(ssmExtOk, "SSM2044 remains finite and bounded under +/-100 overdrive with clamped Pade fastTanh");
+
+        // 120 kHz 1x OS non-convergence regression (iter==3 exact fastTanh state-derivative refresh)
+        {
+            Ssm2044Filter f120;
+            f120.setSampleRate(120000.0);
+            bool ok120 = true;
+            for (int i = 0; i < 4000; ++i) {
+                const double phase = std::fmod(i * (45000.0 / 120000.0), 1.0);
+                const double ySaw = f120.process(3.0 * (2.0 * phase - 1.0), 45000.0, 4.85);
+                if (!std::isfinite(ySaw) || std::abs(ySaw) > 25.0) ok120 = false;
+            }
+            f120.reset();
+            for (int i = 0; i < 4000; ++i) {
+                const double u = (i & 1) ? 100.0 : -100.0;
+                const double yStep = f120.process(u, 80000.0, 4.9);
+                if (!std::isfinite(yStep) || std::abs(yStep) > 25.0) ok120 = false;
+            }
+            check(ok120, "SSM2044 120 kHz 1x OS hot 45 kHz saw and +/-100 fc=80 kHz k=4.9 remain bounded");
+        }
 
         BbdEnsemble ens;
         ens.setSampleRate(48000.0);
@@ -895,6 +915,95 @@ int main() {
             const double ratio = bR / std::max(1e-9, sR);
             check(ratio > 0.35 && ratio < 0.95 && mR < 5e-4,
                   "BRASS diode-AND matches expected ratio vs Saw and mutes when DCO-2 is held low");
+
+            // Relative group delay between direct Saw (brassOn=false) and Saw+BRASS clamped flat (dco2Div=0)
+            // must be ~0 samples across 1-8 kHz @ 48 kHz (aligned on the filter's exact sub-sample grid).
+            auto complexFund = [](const std::vector<float>& buf, int start, int N, double hz, double sr) {
+                double re = 0.0, im = 0.0;
+                const double w = 2.0 * kPi * hz / sr;
+                for (int i = 0; i < N; ++i) {
+                    const double win = 0.5 * (1.0 - std::cos(2.0 * kPi * i / double(N - 1)));
+                    const double v = double(buf[size_t(start + i)]) * win;
+                    re += v * std::cos(w * i);
+                    im -= v * std::sin(w * i);
+                }
+                return std::pair<double, double>{ re, im };
+            };
+            double maxLagSamples = 0.0;
+            for (double div : { 1000.0, 500.0, 250.0, 125.0 }) { // 1, 2, 4, 8 kHz @ 4 MHz / 4
+                const double fHz = 1000000.0 / div;
+                auto renderVoice = [&](bool enableBrassClamp) {
+                    AnalogEngine e;
+                    e.setSampleRate(48000.0);
+                    e.setVintageDrift(0.0f);
+                    e.setMasterVolume(0.25f);
+                    VoiceBoardState h = makeNeutralHw();
+                    h.dco1Div.fill(uint32_t(div));
+                    h.dco2Div.fill(0); // Held low -> BRASS adds pure DC clamp, isolating path group delay
+                    h.shDac[0] = uint16_t(std::lround(480.0 + 96.0 * std::log2(fHz / 261.625565)));
+                    h.shDac[0x19] = 3; // Saw ON
+                    h.shDac[0x1D] = enableBrassClamp ? 3 : 1023;
+                    std::vector<float> out(4096);
+                    for (int i = 0; i < 4096; ++i) { float l = 0.0f, r = 0.0f; e.processSample(h, l, r); out[size_t(i)] = r; }
+                    return complexFund(out, 2048, 1024, fHz, 48000.0);
+                };
+                const auto [ar, ai] = renderVoice(false);
+                const auto [br, bi] = renderVoice(true);
+                const double dPhi = std::atan2(bi * ar - br * ai, br * ar + bi * ai);
+                const double lag = std::abs(dPhi) / (2.0 * kPi * fHz / 48000.0);
+                maxLagSamples = std::max(maxLagSamples, lag);
+            }
+            std::printf("    BRASS vs direct Saw path max group-delay diff (1..8 kHz @ 48 kHz) = %.4f samples\n",
+                        maxLagSamples);
+            check(maxLagSamples < 0.05,
+                  "BRASS and direct Saw paths stay phase-aligned (< 0.05 samples) across 1-8 kHz @ 48 kHz");
+
+            // High-note BRASS-only (f2 = 2*f1) aliasing floor <= 18 kHz via SSM2044 halfband decimator
+            auto measureBrassAliasDbc = [](uint32_t dco1Div) {
+                AnalogEngine e;
+                e.setSampleRate(48000.0);
+                e.setVintageDrift(0.0f);
+                e.setMasterVolume(0.25f);
+                const double f1 = 1000000.0 / double(dco1Div);
+                VoiceBoardState h = makeNeutralHw();
+                h.dco1Div.fill(dco1Div);
+                h.dco2Div.fill(dco1Div / 2);
+                h.shDac[0] = uint16_t(std::lround(480.0 + 96.0 * std::log2(f1 / 261.625565)));
+                h.shDac[0x08] = 500; // Wide-open cutoff so ultrasonic aliases remain exposed
+                h.shDac[0x1D] = 3;   // BRASS ON (direct Saw & DCO-2 OFF)
+                std::vector<float> buf(16384);
+                for (int i = 0; i < 16384; ++i) { float l = 0.0f, r = 0.0f; e.processSample(h, l, r); buf[size_t(i)] = r; }
+                auto bh = [&](double f) {
+                    double re = 0.0, im = 0.0, ws = 0.0;
+                    const double w = 2.0 * kPi * f / 48000.0;
+                    for (int i = 0; i < 8192; ++i) {
+                        const double t = 2.0 * kPi * i / 8191.0;
+                        const double win = 0.35875 - 0.48829 * std::cos(t) + 0.14128 * std::cos(2.0 * t) - 0.01168 * std::cos(3.0 * t);
+                        const double v = double(buf[size_t(6000 + i)]) * win;
+                        re += v * std::cos(w * i);
+                        im -= v * std::sin(w * i);
+                        ws += win;
+                    }
+                    return 2.0 * std::hypot(re, im) / ws;
+                };
+                const double fund = std::max(1e-9, bh(f1));
+                double worst = 0.0;
+                for (int harm = 1; harm <= 120; ++harm) {
+                    double al = std::fmod(double(harm) * f1, 48000.0);
+                    if (al > 24000.0) al = 48000.0 - al;
+                    if (al > 18000.0 || al < 40.0) continue;
+                    const double rem = std::fmod(al, f1);
+                    if (rem < 40.0 || f1 - rem < 40.0) continue;
+                    worst = std::max(worst, bh(al));
+                }
+                return 20.0 * std::log10(std::max(1e-12, worst / fund));
+            };
+            const double brsC6Alias = measureBrassAliasDbc(953); // C6 ~1049.3 Hz
+            const double brsC7Alias = measureBrassAliasDbc(478); // C7 ~2092.1 Hz
+            std::printf("    BRASS-only (f2=2*f1) worst alias <=18 kHz: C6=%.1f dBc, C7=%.1f dBc\n",
+                        brsC6Alias, brsC7Alias);
+            check(brsC6Alias < -55.0 && brsC7Alias < -35.0,
+                  "BRASS halfband decimation suppresses <=18 kHz aliases on C6 (<-55 dBc) and C7 (<-35 dBc)");
         }
 
         // 6d) VCF Cutoff=50 anchor (932.33 Hz), 25.4 cnt/oct tracking, linear Res taper, & I2 7.23 kHz LPF

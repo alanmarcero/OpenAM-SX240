@@ -43,7 +43,7 @@ public:
     void feedUartRx(uint8_t byte);
 
     // Deliver a byte that has already been baud-timed by a connected transmitter (e.g. Master TXD -> Slave RXD).
-    // Latches directly into SBUF/RI if RI==0, else queues in FIFO to deliver as soon as RI clears (discarded if REN==0).
+    // Latches directly into SBUF/RI if REN==1 and RI==0, else discards (MCS-51 Mode 1 overrun / receiver disabled).
     void deliverUartRxTimed(uint8_t byte);
 
     // Inspection / debugging

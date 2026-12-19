@@ -161,11 +161,6 @@ void Cpu8051::writeDirect(uint8_t addr, uint8_t val) {
         case 0x90: portLatch_[1] = val; if (bus_.writePortLatch) bus_.writePortLatch(1, val); break;
         case 0x98:
             scon_ = val;
-            if (rxImmediateMode_ && !(scon_ & 0x01) && (scon_ & 0x10) && rxTail_ != rxHead_) {
-                sbufRx_ = rxFifo_[rxTail_];
-                rxTail_ = (rxTail_ + 1) & kRxFifoMask;
-                scon_ |= 0x01;
-            }
             break;
         case 0x99:
             if (txActive_ && txBitsLeft_ <= 1) {
@@ -308,16 +303,9 @@ void Cpu8051::feedUartRx(uint8_t byte) {
 void Cpu8051::deliverUartRxTimed(uint8_t byte) {
     rxImmediateMode_ = true;
     if (!(scon_ & 0x10)) return; // REN == 0: receiver disabled, discard byte
-    if (!(scon_ & 0x01) && rxTail_ == rxHead_) {
-        sbufRx_ = byte;
-        scon_ |= 0x01; // RI = 1
-        return;
-    }
-    int next = (rxHead_ + 1) & kRxFifoMask;
-    if (next != rxTail_) {
-        rxFifo_[rxHead_] = byte;
-        rxHead_ = next;
-    }
+    if (scon_ & 0x01) return;    // RI == 1: MCS-51 Mode 1 overrun, discard incoming byte
+    sbufRx_ = byte;
+    scon_ |= 0x01; // RI = 1
 }
 
 void Cpu8051::tickTimer0() {
@@ -403,11 +391,6 @@ void Cpu8051::onTimer1Overflow() {
     }
 
     if (rxImmediateMode_) {
-        if (!(scon_ & 0x01) && (scon_ & 0x10) && rxTail_ != rxHead_) {
-            sbufRx_ = rxFifo_[rxTail_];
-            rxTail_ = (rxTail_ + 1) & kRxFifoMask;
-            scon_ |= 0x01;
-        }
         return;
     }
 
