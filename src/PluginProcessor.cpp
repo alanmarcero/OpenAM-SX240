@@ -739,7 +739,11 @@ void OpenAmSx240Processor::handleMidiMessageLocked(const juce::MidiMessage& msg,
     const int sz = msg.getRawDataSize();
     if (raw == nullptr || sz <= 0) return;
 
-    if (!msg.isSysEx() && msg.getChannel() > 0 && rt.midiChannelFilter > 0 && msg.getChannel() != rt.midiChannelFilter) {
+    // Note-offs of held notes pass the filter, so a filter change cannot leave a note held.
+    const bool releasesHeldNote = msg.isNoteOff(true)
+        && activeMappedNote_[size_t(int(raw[0] & 0x0F) * 128 + std::clamp(msg.getNoteNumber(), 0, 127))] >= 0;
+    if (!releasesHeldNote && !msg.isSysEx() && msg.getChannel() > 0 && rt.midiChannelFilter > 0
+        && msg.getChannel() != rt.midiChannelFilter) {
         return;
     }
 

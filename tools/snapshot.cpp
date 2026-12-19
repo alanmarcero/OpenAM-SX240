@@ -681,6 +681,11 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             s.rt.scaleLockType = 1;
             p.applyExtendedSettings(s);
         }, true);
+        expectReleasedAfter("Stuck notes: MIDI channel filter change while held", [](OpenAmSx240Processor& p) {
+            auto s = p.getExtendedSettings();
+            s.rt.midiChannelFilter = 2;
+            p.applyExtendedSettings(s);
+        }, true);
         expectReleasedAfter("Stuck notes: note-offs sent while bypassed", [](OpenAmSx240Processor& p) {
             juce::AudioBuffer<float> buf(2, 512);
             juce::MidiBuffer midi;
