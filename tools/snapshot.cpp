@@ -681,6 +681,13 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             s.rt.scaleLockType = 1;
             p.applyExtendedSettings(s);
         }, true);
+        expectReleasedAfter("Stuck notes: note-offs sent while bypassed", [](OpenAmSx240Processor& p) {
+            juce::AudioBuffer<float> buf(2, 512);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+            midi.addEvent(juce::MidiMessage::noteOff(1, 64), 0);
+            p.processBlockBypassed(buf, midi);
+        }, false);
     }
 
     std::printf("SX240 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
