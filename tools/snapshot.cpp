@@ -566,6 +566,123 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         }
     }
 
+    // 7. Stuck notes: once every note is released and the release has ended, no voice may sound.
+    // Events use absolute sample positions, so one list plays at every block size.
+    {
+        using Events = std::vector<std::pair<int, juce::MidiMessage>>;
+        const auto makeProcessor = [](int blockSize) {
+            auto p = std::make_unique<OpenAmSx240Processor>();
+            p->setPlayConfigDetails(0, 2, 48000.0, blockSize);
+            p->prepareToPlay(48000.0, blockSize);
+            return p;
+        };
+        const auto render = [](OpenAmSx240Processor& p, int blockSize, int numSamples, const Events& events) {
+            juce::AudioBuffer<float> buf(2, blockSize);
+            float tailPeak = 0.0f;
+            for (int start = 0; start < numSamples; start += blockSize) {
+                juce::MidiBuffer midi;
+                for (const auto& e : events) {
+                    if (e.first >= start && e.first < start + blockSize) midi.addEvent(e.second, e.first - start);
+                }
+                p.processBlock(buf, midi);
+                if (start + blockSize > numSamples - 4800) tailPeak = std::max(tailPeak, buf.getMagnitude(0, 0, blockSize));
+            }
+            return tailPeak;
+        };
+        // Four seconds outlast the release of the startup patch.
+        const auto expectSilentAfter = [&](OpenAmSx240Processor& p, int blockSize, const char* name) {
+            const float peak = render(p, blockSize, 48000 * 4, {});
+            const int voices = p.getUiSnapshot().activeVoices;
+            if (peak >= 1.0e-4f || voices != 0) {
+                std::printf("  %s: block=%d tail peak=%.6f voices=0x%02X\n", name, blockSize, double(peak), voices);
+            }
+            check(peak < 1.0e-4f && voices == 0, name);
+        };
+        const auto expectSilent = [&](const char* name, int blockSize, const Events& events) {
+            const auto p = makeProcessor(blockSize);
+            int lastSample = 0;
+            for (const auto& e : events) lastSample = std::max(lastSample, e.first);
+            render(*p, blockSize, lastSample + 1, events);
+            expectSilentAfter(*p, blockSize, name);
+        };
+        const auto on = [](int note, int sample, int ch = 1) { return std::make_pair(sample, juce::MidiMessage::noteOn(ch, note, uint8_t(100))); };
+        const auto off = [](int note, int sample, int ch = 1) { return std::make_pair(sample, juce::MidiMessage::noteOff(ch, note, uint8_t(64))); };
+        const auto cc = [](int num, int val, int sample, int ch = 1) { return std::make_pair(sample, juce::MidiMessage::controllerEvent(ch, num, val)); };
+        const auto bend = [](int val, int sample) { return std::make_pair(sample, juce::MidiMessage::pitchWheel(1, val)); };
+
+        Events chord10, burst16, poly, gliss;
+        for (int n = 0; n < 10; ++n) {
+            chord10.push_back(on(48 + n * 3, 10 + n));
+            chord10.push_back(off(48 + n * 3, 100 + n));
+        }
+        for (int n = 0; n < 16; ++n) {
+            burst16.push_back(on(40 + n * 2, n));
+            burst16.push_back(cc(1, n * 8, n));
+            burst16.push_back(bend(8192 + n * 300, n));
+            burst16.push_back(off(40 + n * 2, 200 + n));
+            burst16.push_back(cc(74, n * 8, 200 + n));
+            burst16.push_back(bend(8192 - n * 300, 200 + n));
+        }
+        burst16.push_back(bend(8192, 300));
+        burst16.push_back(cc(1, 0, 300));
+        for (int n = 0; n < 12; ++n) {
+            poly.push_back(on(36 + n * 4, n * 100));
+            poly.push_back(off(36 + n * 4, 30000 + n * 50));
+        }
+        for (int n = 0; n < 48; ++n) {
+            gliss.push_back(on(36 + n, n * 240));
+            gliss.push_back(off(36 + n, n * 240 + 200 + (n % 3) * 100));
+            gliss.push_back(on(60, n * 240 + 7));
+            gliss.push_back(off(60, n * 240 + 120));
+        }
+        for (int bs : { 1, 7, 64, 512, 4096 }) {
+            expectSilent("Stuck notes: note on/off", bs, { on(60, 0), off(60, 24000) });
+            expectSilent("Stuck notes: note-on velocity 0", bs, { on(60, 0), { 24000, juce::MidiMessage::noteOn(1, 60, uint8_t(0)) } });
+            expectSilent("Stuck notes: same key twice", bs, { on(60, 0), on(60, 4800), off(60, 9600), off(60, 14400) });
+            expectSilent("Stuck notes: note-off then note-on at one sample", bs, { on(60, 0), off(60, 24000), on(60, 24000), off(60, 48000) });
+            expectSilent("Stuck notes: note-on then note-off at one sample", bs, { on(60, 0), on(60, 24000), off(60, 24000) });
+            expectSilent("Stuck notes: note-off before a note-on in one block", bs, { on(60, 0), off(60, 24000), on(60, 24010), off(60, 48000) });
+            expectSilent("Stuck notes: events on block edges", bs, { on(60, bs - 1), off(60, 11 * bs - 1), on(62, 20 * bs), off(62, 30 * bs) });
+            expectSilent("Stuck notes: 10-note chord", bs, chord10);
+            expectSilent("Stuck notes: 16-note burst with CC and pitch bend", bs, burst16);
+            expectSilent("Stuck notes: 12 notes on 8 voices", bs, poly);
+            expectSilent("Stuck notes: glissando and fast repeats", bs, gliss);
+            expectSilent("Stuck notes: CC 64 toggles", bs, { cc(64, 127, 0), on(60, 100), off(60, 24000), cc(64, 0, 30000), cc(64, 127, 30100), cc(64, 30, 30200), on(62, 30300), cc(64, 100, 30400), off(62, 40000), cc(64, 0, 40100) });
+            expectSilent("Stuck notes: CC 123", bs, { on(60, 0), on(64, 0, 2), cc(123, 0, 24000) });
+            expectSilent("Stuck notes: CC 120", bs, { on(60, 0), on(64, 0, 2), cc(120, 0, 24000) });
+            expectSilent("Stuck notes: CC 121 while held", bs, { on(60, 0), cc(121, 0, 12000), off(60, 24000) });
+            expectSilent("Stuck notes: program change while held", bs, { on(60, 0), { 4800, juce::MidiMessage::programChange(1, 5) }, off(60, 24000) });
+            expectSilent("Stuck notes: other channels", bs, { on(60, 0, 2), on(64, 0, 3), on(67, 0, 16), off(60, 24000, 2), off(64, 24000, 3), off(67, 24000, 16) });
+        }
+
+        // Host and setting changes while two notes are held.
+        const auto expectReleasedAfter = [&](const char* name, const std::function<void(OpenAmSx240Processor&)>& whileHeld, bool sendNoteOffs) {
+            const auto p = makeProcessor(512);
+            render(*p, 512, 24000, { on(60, 0), on(64, 0) });
+            whileHeld(*p);
+            if (sendNoteOffs) render(*p, 512, 512, { off(60, 0), off(64, 0) });
+            expectSilentAfter(*p, 512, name);
+        };
+        expectReleasedAfter("Stuck notes: prepareToPlay while held", [](OpenAmSx240Processor& p) {
+            p.releaseResources();
+            p.prepareToPlay(48000.0, 512);
+        }, true);
+        expectReleasedAfter("Stuck notes: reset while held", [](OpenAmSx240Processor& p) { p.reset(); }, false);
+        expectReleasedAfter("Stuck notes: program select while held", [&](OpenAmSx240Processor& p) {
+            p.setCurrentProgram(5);
+            render(p, 512, 12000, {});
+        }, true);
+        expectReleasedAfter("Stuck notes: firmware switch while held", [&](OpenAmSx240Processor& p) {
+            p.uiSwitchFirmware(OpenAmSx240Processor::FirmwareVariant::Stock);
+            render(p, 512, 12000, {});
+        }, true);
+        expectReleasedAfter("Stuck notes: scale lock change while held", [](OpenAmSx240Processor& p) {
+            auto s = p.getExtendedSettings();
+            s.rt.scaleLockType = 1;
+            p.applyExtendedSettings(s);
+        }, true);
+    }
+
     std::printf("SX240 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
     return fails;
 }
