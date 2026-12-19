@@ -223,6 +223,30 @@ int main() {
         const auto stOn = cpuTimed.saveState();
         check(discarded && (stNoQueue.scon & 0x01) == 0 && (stOn.scon & 0x01) != 0 && stOn.sbufRx == 0x88,
               "deliverUartRxTimed discards bytes when REN == 0 and latches when REN == 1");
+
+        // deliverUartRxTimed overrun: RI == 1 discards 2nd byte even after CLR RI + Timer 1 overflows
+        Cpu8051 cpuOvr;
+        std::vector<uint8_t> romOvr = {
+            0x75, 0x87, 0x80, // PCON=0x80 (SMOD=1)
+            0x75, 0x89, 0x20, // TMOD=0x20
+            0x75, 0x8D, 0xFF, // TH1=0xFF
+            0x75, 0x8B, 0xFF, // TL1=0xFF
+            0x75, 0x98, 0x50, // SCON=0x50 (Mode 1, REN=1)
+            0x75, 0x88, 0x40, // TCON=0x40 (TR1=1)
+            0x30, 0x98, 0xFD, // JNB RI, $
+            0xC2, 0x98,       // CLR RI (must NOT re-latch a discarded overrun byte)
+            0x80, 0xFE        // SJMP $
+        };
+        cpuOvr.loadRom(romOvr.data(), romOvr.size());
+        cpuOvr.runCycles(40);
+        cpuOvr.deliverUartRxTimed(0xA5);
+        cpuOvr.deliverUartRxTimed(0x5A);
+        const auto stOvrMid = cpuOvr.saveState();
+        cpuOvr.runCycles(500);
+        const auto stOvrAfter = cpuOvr.saveState();
+        check(stOvrMid.sbufRx == 0xA5 && (stOvrMid.scon & 0x01) != 0 && stOvrMid.rxHead == stOvrMid.rxTail
+                  && stOvrAfter.sbufRx == 0xA5 && (stOvrAfter.scon & 0x01) == 0 && stOvrAfter.rxHead == stOvrAfter.rxTail,
+              "deliverUartRxTimed discards overrun byte while RI == 1 and never re-latches on CLR RI");
     }
 
     // 6. GATE0 & GATE1 pin gating (fast path and overflow slow path)

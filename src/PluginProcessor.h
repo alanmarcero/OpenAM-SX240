@@ -267,6 +267,7 @@ private:
     juce::MemoryBlock capturePatchStateBlock();
     void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
     void updateLatencyOnMessageThread();
+    void resetAuxDelayLocked() noexcept;
 
     mutable std::mutex boardMutex_;
     sx240::Sx240Board board_;
@@ -347,6 +348,10 @@ private:
     juce::AudioProcessorValueTreeState apvts_;
     MidiCcMapping midiCc_;
     suite::SafetyLimiter safetyLimiter_;
+    std::array<float, suite::SafetyLimiter::kRingSize> upperDelayRing_{};
+    std::array<float, suite::SafetyLimiter::kRingSize> lowerDelayRing_{};
+    int auxDelayPos_ = 0;
+    bool auxDelayWasLookahead_ = false;
     suite::ExtendedSettings extSettings_;
     suite::TripleBuffer<suite::RtSettings> rtSettingsBuf_;
     suite::MtsEspClient mtsClient_;

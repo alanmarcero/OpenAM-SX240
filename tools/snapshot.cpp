@@ -402,6 +402,91 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         check(proc2.getLatencySamples() == 0,
               "Regression: zeroLatencyMode forces 0-sample PDC latency");
 
+        // Multi-bus Lookahead PDC alignment: Output, Upper Voices, and Lower Voices must align to 0 samples
+        // (64-sample delay in Lookahead vs 0 samples in Brickwall/Off) across 44.1, 48, and 96 kHz.
+        if (proc.getUiSnapshot().romsLoaded) {
+            for (double testSr : { 44100.0, 48000.0, 96000.0 }) {
+                auto measureFirstActive = [&](suite::SafetyLimiter::Mode mode, int& latOut,
+                                              int& mainIdx, int& upperIdx, int& lowerIdx) {
+                    OpenAmSx240Processor p;
+                    auto layout = p.getBusesLayout();
+                    layout.outputBuses.getReference(0) = juce::AudioChannelSet::stereo();
+                    layout.outputBuses.getReference(1) = juce::AudioChannelSet::stereo();
+                    layout.outputBuses.getReference(2) = juce::AudioChannelSet::stereo();
+                    p.setBusesLayout(layout);
+                    p.prepareToPlay(testSr, 256);
+                    auto s = p.getExtendedSettings();
+                    s.rt.limiterMode = int(mode);
+                    s.rt.zeroLatencyMode = false;
+                    s.rt.masterVolumeDb = 0.0f;
+                    p.applyExtendedSettings(s);
+                    latOut = p.getLatencySamples();
+
+                    // Switch to Split 6-2 (nvram[0x0046] = 0x44) so both Upper and Lower voices emit audio.
+                    juce::MemoryBlock st;
+                    p.getStateInformation(st);
+                    if (auto stXml = juce::AudioProcessor::getXmlFromBinary(st.getData(), int(st.getSize()))) {
+                        juce::MemoryOutputStream nvStream;
+                        if (juce::Base64::convertFromBase64(nvStream, stXml->getStringAttribute("nvramB64"))
+                            && nvStream.getDataSize() == 8192) {
+                            auto* nvBytes = static_cast<uint8_t*>(const_cast<void*>(nvStream.getData()));
+                            nvBytes[0x0046] = 0x44;
+                            stXml->setAttribute("nvramB64", juce::Base64::toBase64(nvBytes, 8192));
+                            stXml->removeAttribute("machineSnapB64");
+                            juce::MemoryBlock patched;
+                            juce::AudioProcessor::copyXmlToBinary(*stXml, patched);
+                            p.setStateInformation(patched.getData(), int(patched.getSize()));
+                        }
+                    }
+                    juce::AudioBuffer<float> warm(6, 256);
+                    juce::MidiBuffer emptyMidi;
+                    const int warmBlocks = std::max(16, int(testSr * 0.25 / 256.0));
+                    for (int b = 0; b < warmBlocks; ++b) {
+                        p.processBlock(warm, emptyMidi);
+                    }
+
+                    const int totalSamples = 2048;
+                    juce::AudioBuffer<float> buf(6, totalSamples);
+                    juce::MidiBuffer midi;
+                    for (int ch : { 1, 2 }) {
+                        for (int note : { 36, 48, 60, 72, 84 }) {
+                            midi.addEvent(juce::MidiMessage::noteOn(ch, note, uint8_t(110)), 0);
+                        }
+                    }
+                    p.uiSetKey(4, true);
+                    p.uiSetKey(40, true);
+                    p.processBlock(buf, midi);
+
+                    auto firstOnset = [&](int ch0, int ch1) {
+                        for (int i = 0; i < totalSamples; ++i) {
+                            if (std::fabs(buf.getSample(ch0, i)) > 1e-5f || std::fabs(buf.getSample(ch1, i)) > 1e-5f) {
+                                return i;
+                            }
+                        }
+                        return -1;
+                    };
+                    mainIdx = firstOnset(0, 1);
+                    upperIdx = firstOnset(2, 3);
+                    lowerIdx = firstOnset(4, 5);
+                };
+                int latLook = -1, mLook = -1, uLook = -1, lLook = -1;
+                int latBrk = -1, mBrk = -1, uBrk = -1, lBrk = -1;
+                measureFirstActive(suite::SafetyLimiter::Mode::Lookahead, latLook, mLook, uLook, lLook);
+                measureFirstActive(suite::SafetyLimiter::Mode::Brickwall, latBrk, mBrk, uBrk, lBrk);
+                const bool lookOk = (latLook == suite::SafetyLimiter::kLookaheadSamples)
+                                 && (latBrk == 0)
+                                 && (mBrk >= 0 && uBrk >= 0 && lBrk >= 0)
+                                 && (mLook - mBrk == suite::SafetyLimiter::kLookaheadSamples)
+                                 && (uLook - uBrk == suite::SafetyLimiter::kLookaheadSamples)
+                                 && (lLook - lBrk == suite::SafetyLimiter::kLookaheadSamples);
+                if (!lookOk) {
+                    std::printf("  PDC detail sr=%.0f: lat=%d/%d main=%d/%d upper=%d/%d lower=%d/%d\n",
+                                testSr, latLook, latBrk, mLook, mBrk, uLook, uBrk, lLook, lBrk);
+                }
+                check(lookOk, "Regression: Multi-bus Lookahead PDC delays Upper/Lower aux buses identically to Main");
+            }
+        }
+
         if (auto* p = proc2.apvts().getParameter("vcf_res")) p->setValueNotifyingHost(p->convertTo0to1(68.0f));
         proc2.midiCc().setLocked("vcf_res", true);
         proc2.initPatch();

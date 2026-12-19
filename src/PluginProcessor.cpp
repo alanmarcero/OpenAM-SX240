@@ -512,6 +512,7 @@ void OpenAmSx240Processor::performAllNotesOffLocked(bool silenceAudio, bool rest
     if (silenceAudio) {
         analog_.reset();
         safetyLimiter_.reset();
+        resetAuxDelayLocked();
     }
     if (clearBtnSeq) {
         releaseButtonSeqLocked();
@@ -853,6 +854,7 @@ void OpenAmSx240Processor::prepareToPlay(double sampleRate, int /*samplesPerBloc
         lastPpq_ = -1.0;
         midiOutFramer_.reset();
         safetyLimiter_.prepare(sampleRate_);
+        resetAuxDelayLocked();
         const auto limMode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
         safetyLimiter_.setMode(limMode);
         latency = suite::SafetyLimiter::latencyForMode(limMode);
@@ -870,6 +872,13 @@ void OpenAmSx240Processor::updateLatencyOnMessageThread() {
     const int lat = safetyLimiter_.latencySamples();
     if (getLatencySamples() != lat)
         setLatencySamples(lat);
+}
+
+void OpenAmSx240Processor::resetAuxDelayLocked() noexcept {
+    upperDelayRing_.fill(0.0f);
+    lowerDelayRing_.fill(0.0f);
+    auxDelayPos_ = 0;
+    auxDelayWasLookahead_ = false;
 }
 
 void OpenAmSx240Processor::releaseResources() {}
@@ -990,6 +999,13 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     const double clockScale = std::clamp(double(rt.dspClockPercent) / 100.0, 0.5, 1.5);
     analog_.setDcoClockScale(clockScale);
     const double usPerSample = (1000000.0 / sampleRate_) * clockScale;
+    const bool useLookahead = (limMode == suite::SafetyLimiter::Mode::Lookahead);
+    if (useLookahead && !auxDelayWasLookahead_) {
+        upperDelayRing_.fill(0.0f);
+        lowerDelayRing_.fill(0.0f);
+        auxDelayPos_ = 0;
+    }
+    auxDelayWasLookahead_ = useLookahead;
 
     for (int i = 0; i < numSamples; ++i) {
         while (midiIt != midiMessages.end() && (*midiIt).samplePosition <= i) {
@@ -1022,6 +1038,15 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
             outR[i] = r;
         } else {
             outL[i] = 0.5f * (l + r);
+        }
+        if (useLookahead) {
+            const size_t wIdx = static_cast<size_t>(auxDelayPos_);
+            const size_t rIdx = static_cast<size_t>((auxDelayPos_ - suite::SafetyLimiter::kLookaheadSamples) & suite::SafetyLimiter::kRingMask);
+            upperDelayRing_[wIdx] = upperL ? uS : 0.0f;
+            lowerDelayRing_[wIdx] = lowerL ? lS : 0.0f;
+            uS = upperDelayRing_[rIdx];
+            lS = lowerDelayRing_[rIdx];
+            auxDelayPos_ = (auxDelayPos_ + 1) & suite::SafetyLimiter::kRingMask;
         }
         if (upperL && upperR) { upperL[i] = uS; upperR[i] = uS; }
         if (lowerL && lowerR) { lowerL[i] = lS; lowerR[i] = lS; }

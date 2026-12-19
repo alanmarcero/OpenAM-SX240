@@ -175,10 +175,20 @@ public:
         dn_.reset();
     }
 
+    int oversampleFactor() const noexcept { return osFactor_; }
+
     // input: audio signal normalized to ~1.0 full-scale (+/- 0.7 nominal into differential pair)
     // cutoffHz: exponential Pin 13 cutoff frequency (12 Hz .. 0.42 * osRate)
     // k: Pin 2 feedback resonance gain (0.0 .. 4.9; 4.0 = linear self-oscillation threshold)
     inline double process(double input, double cutoffHz, double k) {
+        double subIn[4]{};
+        up_.upsample(input, osFactor_, subIn);
+        return processOversampled(subIn, cutoffHz, k);
+    }
+
+    // Filter oversampleFactor() aligned sub-samples directly, bypassing up_ so upstream
+    // oversampled oscillators/mixers share the exact dn_ halfband phase response and stopband.
+    inline double processOversampled(const double subIn[4], double cutoffHz, double k) {
         const double kEff = std::max(0.0, k * qTrim_);
 
         // DF pitch-pull compensation for kQScale = 0.25, kStageScale = 2.4
@@ -188,9 +198,7 @@ public:
         const double x = fc * invOsPi_;
         const double g = (x < 0.35) ? fastTanSmall(x) : std::tan(std::min(x, 1.48));
 
-        double subIn[4]{};
         double subOut[4]{};
-        up_.upsample(input, osFactor_, subIn);
         for (int sub = 0; sub < osFactor_; ++sub) {
             subOut[sub] = stepSubSample(subIn[sub], g, kEff);
         }
@@ -293,13 +301,22 @@ private:
             v3 += dv3;
             v4 += dv4;
 
-            if (iter == 3 || (std::abs(dv4) < 1e-8 && std::abs(dv1) < 1e-8)) {
+            if (std::abs(dv4) < 1e-8 && std::abs(dv1) < 1e-8) {
                 tq += dq * dv4;
                 tfb = inSat - tq;
                 tv1 += j1 * dv1;
                 tv2 += j2 * dv2;
                 tv3 += j3 * dv3;
                 tv4 += j4 * dv4;
+                break;
+            }
+            if (iter == 3) {
+                tq = k * kQScale * detail::fastTanh(v4 * kInvQScale);
+                tfb = inSat - tq;
+                tv1 = kStageScale * detail::fastTanh(v1 * kInvStageScale);
+                tv2 = kStageScale * detail::fastTanh(v2 * kInvStageScale);
+                tv3 = kStageScale * detail::fastTanh(v3 * kInvStageScale);
+                tv4 = kStageScale * detail::fastTanh(v4 * kInvStageScale);
                 break;
             }
         }
