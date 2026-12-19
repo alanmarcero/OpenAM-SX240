@@ -905,7 +905,18 @@ bool OpenAmSx240Processor::isBusesLayoutSupported(const BusesLayout& layouts) co
     return true;
 }
 
+void OpenAmSx240Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
+    buffer.clear();
+    if (bypassReleased_) return;
+    // Hosts drop MIDI while bypassed, so a note-off sent then is lost. Release every note once.
+    std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    performAllNotesOffLocked(false, false, false);
+    bypassReleased_ = true;
+}
+
 void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
+    bypassReleased_ = false;
     juce::ScopedNoDenormals noDenormals;
     const auto t0 = std::chrono::steady_clock::now();
     buffer.clear();
