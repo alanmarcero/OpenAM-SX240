@@ -429,6 +429,10 @@ void OpenAmSx240Processor::applyModWheelLocked(float val) {
 
 bool OpenAmSx240Processor::pushUiCmd(const UiCmd& cmd) {
     std::lock_guard<std::mutex> lock(uiCmdPushMutex_);
+    if (uiCmdFifo_.push(cmd)) return true;
+    // The queue fills while the host skips processBlock. Drain it so a key-up is not dropped.
+    std::lock_guard<std::mutex> boardLock(boardMutex_);
+    drainUiCommandsLocked();
     return uiCmdFifo_.push(cmd);
 }
 

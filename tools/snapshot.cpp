@@ -688,6 +688,16 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             midi.addEvent(juce::MidiMessage::noteOff(1, 64), 0);
             p.processBlockBypassed(buf, midi);
         }, false);
+
+        // UI commands queue up while the host does not call processBlock.
+        {
+            const auto p = makeProcessor(512);
+            p->uiSetKey(24, true);
+            render(*p, 512, 24000, {});
+            for (int i = 0; i < 300; ++i) p->uiSetPitchBendLever(0.0f);
+            p->uiSetKey(24, false);
+            expectSilentAfter(*p, 512, "Stuck notes: on-screen key-up after a full UI queue");
+        }
     }
 
     std::printf("SX240 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
