@@ -294,41 +294,43 @@ float Sx240Panel::utilStripY() const {
 }
 
 void Sx240Panel::buildSurfaceCache() {
-    surfaceCache_ = juce::Image(juce::Image::ARGB, kLogicalW, kLogicalH, true);
-    juce::Image::BitmapData bd(surfaceCache_, juce::Image::BitmapData::writeOnly);
+    surfaceCache_ = juce::Image(juce::Image::ARGB, kLogicalW, kLogicalH, true, juce::SoftwareImageType());
+    {
+        juce::Image::BitmapData bd(surfaceCache_, juce::Image::BitmapData::writeOnly);
 
-    for (int y = 0; y < kLogicalH; ++y) {
-        const float ny = float(y) / float(kLogicalH);
-        for (int x = 0; x < kLogicalW; ++x) {
-            const bool leftCheek = x < int(kCheekW);
-            const bool rightCheek = x >= int(kLogicalW - kCheekW);
-            if (leftCheek || rightCheek) {
-                const float localX = leftCheek ? (float(x) / kCheekW)
-                                               : (float(kLogicalW - 1 - x) / kCheekW);
-                const float bevel = 0.78f + 0.22f * std::sin(localX * 3.1415926f);
-                const float edge = (localX > 0.86f) ? (0.55f + 0.45f * (1.0f - (localX - 0.86f) / 0.14f)) : 1.0f;
-                const float along = float(y) * 0.09f;
-                const float wave = std::sin(along + std::sin(float(x) * 0.47f) * 1.6f);
-                const float band = std::sin(along * 0.33f + float(x) * 0.07f);
-                const uint32_t n = hash2d(x, y);
-                const float pore = ((n & 255) < 20) ? -24.0f : 0.0f;
-                const float fleck = float((n >> 8) & 255) / 255.0f - 0.5f;
-                const float shade = bevel * edge * (1.0f - 0.08f * ny);
-                const float rr = (108.0f + wave * 16.0f + band * 9.0f + fleck * 7.0f + pore) * shade;
-                const float gg = (62.0f + wave * 9.0f + band * 5.0f + fleck * 4.0f + pore * 0.55f) * shade;
-                const float bb = (38.0f + wave * 5.0f + band * 3.0f + fleck * 2.0f + pore * 0.35f) * shade;
-                bd.setPixelColour(x, y, juce::Colour::fromRGB(clamp8(rr), clamp8(gg), clamp8(bb)));
-                continue;
+        for (int y = 0; y < kLogicalH; ++y) {
+            const float ny = float(y) / float(kLogicalH);
+            for (int x = 0; x < kLogicalW; ++x) {
+                const bool leftCheek = x < int(kCheekW);
+                const bool rightCheek = x >= int(kLogicalW - kCheekW);
+                if (leftCheek || rightCheek) {
+                    const float localX = leftCheek ? (float(x) / kCheekW)
+                                                   : (float(kLogicalW - 1 - x) / kCheekW);
+                    const float bevel = 0.78f + 0.22f * std::sin(localX * 3.1415926f);
+                    const float edge = (localX > 0.86f) ? (0.55f + 0.45f * (1.0f - (localX - 0.86f) / 0.14f)) : 1.0f;
+                    const float along = float(y) * 0.09f;
+                    const float wave = std::sin(along + std::sin(float(x) * 0.47f) * 1.6f);
+                    const float band = std::sin(along * 0.33f + float(x) * 0.07f);
+                    const uint32_t n = hash2d(x, y);
+                    const float pore = ((n & 255) < 20) ? -24.0f : 0.0f;
+                    const float fleck = float((n >> 8) & 255) / 255.0f - 0.5f;
+                    const float shade = bevel * edge * (1.0f - 0.08f * ny);
+                    const float rr = (108.0f + wave * 16.0f + band * 9.0f + fleck * 7.0f + pore) * shade;
+                    const float gg = (62.0f + wave * 9.0f + band * 5.0f + fleck * 4.0f + pore * 0.55f) * shade;
+                    const float bb = (38.0f + wave * 5.0f + band * 3.0f + fleck * 2.0f + pore * 0.35f) * shade;
+                    bd.setPixelColour(x, y, juce::Colour::fromRGB(clamp8(rr), clamp8(gg), clamp8(bb)));
+                    continue;
+                }
+
+                const float nx = (float(x) - kCheekW) / float(kLogicalW - 2.0f * kCheekW);
+                const float key = std::exp(-((nx - 0.18f) * (nx - 0.18f) * 2.4f + (ny - 0.05f) * (ny - 0.05f) * 4.0f)) * 16.0f;
+                const float grain = (float(hash2d(x, y) & 255) / 255.0f - 0.5f) * 3.4f;
+                const float base = 24.0f - ny * 5.0f + key;
+                bd.setPixelColour(x, y, juce::Colour::fromRGB(
+                    clamp8(base + 1.4f + grain),
+                    clamp8(base + 1.1f + grain),
+                    clamp8(base + 0.7f + grain)));
             }
-
-            const float nx = (float(x) - kCheekW) / float(kLogicalW - 2.0f * kCheekW);
-            const float key = std::exp(-((nx - 0.18f) * (nx - 0.18f) * 2.4f + (ny - 0.05f) * (ny - 0.05f) * 4.0f)) * 16.0f;
-            const float grain = (float(hash2d(x, y) & 255) / 255.0f - 0.5f) * 3.4f;
-            const float base = 24.0f - ny * 5.0f + key;
-            bd.setPixelColour(x, y, juce::Colour::fromRGB(
-                clamp8(base + 1.4f + grain),
-                clamp8(base + 1.1f + grain),
-                clamp8(base + 0.7f + grain)));
         }
     }
 
@@ -1230,8 +1232,8 @@ void Sx240Panel::addEmissiveBloom(juce::Image& frame) {
     const int bw = std::max(1, frame.getWidth() / 2);
     const int bh = std::max(1, frame.getHeight() / 2);
     if (bloomSrc_.getWidth() != bw || bloomSrc_.getHeight() != bh) {
-        bloomSrc_ = juce::Image(juce::Image::ARGB, bw, bh, true);
-        bloomTmp_ = juce::Image(juce::Image::ARGB, bw, bh, true);
+        bloomSrc_ = juce::Image(juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
+        bloomTmp_ = juce::Image(juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
     }
     struct BloomPass { int radius; float gain; };
     constexpr BloomPass passes[] = { { 2, 0.28f }, { 1, 0.62f } };
@@ -1252,9 +1254,11 @@ void Sx240Panel::addEmissiveBloom(juce::Image& frame) {
 
 void Sx240Panel::paint(juce::Graphics& windowG) {
     const int lh = currentLogicalH();
+    // Software images: Direct2D defers Graphics draws until destruction, hiding them from bloom BitmapData.
     if (frameImage_.getWidth() != kLogicalW || frameImage_.getHeight() != lh)
-        frameImage_ = juce::Image(juce::Image::ARGB, kLogicalW, lh, true);
+        frameImage_ = juce::Image(juce::Image::ARGB, kLogicalW, lh, true, juce::SoftwareImageType());
 
+    {
     juce::Graphics g(frameImage_);
     if (keyboardVisible_)
         g.drawImageAt(surfaceCache_, 0, 0);
@@ -1322,6 +1326,7 @@ void Sx240Panel::paint(juce::Graphics& windowG) {
         paintKeyboard(g);
     }
     paintUtilityStrip(g);
+    }
     addEmissiveBloom(frameImage_);
 
     windowG.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
