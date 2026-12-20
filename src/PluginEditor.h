@@ -62,6 +62,8 @@ private:
     bool qwertyEnabled_ = false;
     bool showHoverBar_ = true;
     bool dragHover_ = false;
+    bool auditionActive_ = false;
+    uint64_t auditionGen_ = 0;
     std::array<bool, 61> qwertyDown_{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenAmSx240Editor)
