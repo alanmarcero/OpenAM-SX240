@@ -263,6 +263,12 @@ OpenAmSx240Editor::OpenAmSx240Editor(OpenAmSx240Processor& proc)
 
 OpenAmSx240Editor::~OpenAmSx240Editor() {
     stopTimer();
+    if (auditionActive_) {
+        auditionActive_ = false;
+        processor_.uiSetKey(24, false);
+        processor_.uiSetKey(28, false);
+        processor_.uiSetKey(31, false);
+    }
     releaseAllQwertyNotes();
     fileChooser_.reset();
     paramOverlay_.reset();
@@ -354,11 +360,19 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
     suite::PatchBrowserComponent::Callbacks cb;
     cb.onLoadPatch = [this](const suite::PatchRecord& r) { processor_.loadPatchRecord(r); };
     cb.onAutoAudition = [this] {
+        const uint64_t gen = ++auditionGen_;
+        if (auditionActive_) {
+            processor_.uiSetKey(24, false);
+            processor_.uiSetKey(28, false);
+            processor_.uiSetKey(31, false);
+        }
         processor_.uiSetKey(24, true);
         processor_.uiSetKey(28, true);
         processor_.uiSetKey(31, true);
-        juce::Timer::callAfterDelay(550, [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)] {
-            if (safe == nullptr) return;
+        auditionActive_ = true;
+        juce::Timer::callAfterDelay(550, [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this), gen] {
+            if (safe == nullptr || safe->auditionGen_ != gen) return;
+            safe->auditionActive_ = false;
             safe->processor_.uiSetKey(24, false);
             safe->processor_.uiSetKey(28, false);
             safe->processor_.uiSetKey(31, false);
