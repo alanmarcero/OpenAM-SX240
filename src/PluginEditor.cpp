@@ -425,6 +425,7 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
     cb.onRenameUserBank = [this](const juce::String& id, const juce::String& n) { processor_.renameUserPatchBank(id, n); if (patchBrowser_) patchBrowser_->reload(); };
     cb.onDuplicateUserBank = [this](const juce::String& id) { processor_.duplicateUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
     cb.onDeleteUserBank = [this](const juce::String& id) { processor_.deleteUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
+    cb.onRescan = [this] { processor_.rebuildPatchManagerBanks(); };
     cb.onClose = [this] { patchBrowser_.reset(); repaint(); };
 
     patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));

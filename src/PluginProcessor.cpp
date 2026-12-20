@@ -1755,45 +1755,54 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
                                        int(banks.size())));
     }
 
-    auto scanUserFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder, int idx) {
+    auto scanUserFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder,
+                              int idx, bool readOnly = false, bool recursive = true) {
         suite::BankRecord b;
         b.id = bankId;
         b.name = bankName;
         b.kind = suite::BankKind::User;
-        b.readOnly = false;
+        b.readOnly = readOnly;
         b.originalIndex = idx;
         b.folderPath = folder;
-        if (folder.isDirectory()) {
-            auto files = folder.findChildFiles(juce::File::findFiles, false, "*.sx240patch;*.syx;*.xml");
-            files.sort();
-            int slot = 0;
-            for (const auto& f : files) {
-                suite::PatchRecord rec;
-                rec.uri = bankId + "::" + f.getFileNameWithoutExtension();
-                rec.bankId = bankId;
-                rec.bankIndex = idx;
-                rec.slotIndex = slot++;
-                rec.name = f.getFileNameWithoutExtension();
-                rec.stdCategory = suite::mapNativeCategoryToStandard({}, rec.name);
-                rec.readOnly = false;
-                rec.sourceFile = f;
-                juce::MemoryBlock bytes;
-                if (f.loadFileAsData(bytes) && bytes.getSize() > 0) {
-                    rec.contentHash = suite::fnv1a64(bytes.getData(), bytes.getSize());
-                }
-                b.patches.push_back(std::move(rec));
+        const auto files = suite::PatchBankManager::collectPatchFiles(
+            folder, ".sx240patch;.syx;.xml", patchManager_.zipCacheDirectory(), recursive);
+        int slot = 0;
+        for (const auto& f : files) {
+            suite::PatchRecord rec;
+            rec.uri = bankId + "::" + f.getFileNameWithoutExtension();
+            rec.bankId = bankId;
+            rec.bankIndex = idx;
+            rec.slotIndex = slot++;
+            rec.name = f.getFileNameWithoutExtension();
+            rec.stdCategory = suite::mapNativeCategoryToStandard({}, rec.name);
+            rec.readOnly = readOnly;
+            rec.sourceFile = f;
+            juce::MemoryBlock bytes;
+            if (f.loadFileAsData(bytes) && bytes.getSize() > 0) {
+                rec.contentHash = suite::fnv1a64(bytes.getData(), bytes.getSize());
             }
+            b.patches.push_back(std::move(rec));
         }
         banks.push_back(std::move(b));
     };
 
     scanUserFolder("user_default", "User Patches", userBanksRoot_.getChildFile("User"), int(banks.size()));
     if (userBanksRoot_.isDirectory()) {
-        int idx = int(banks.size());
-        for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false)) {
-            if (sub.getFileName() == "User") continue;
-            scanUserFolder("user_" + sub.getFileName(), sub.getFileName(), sub, idx++);
+        const auto rootFiles = suite::PatchBankManager::collectPatchFiles(
+            userBanksRoot_, ".sx240patch;.syx;.xml", patchManager_.zipCacheDirectory(), false);
+        if (!rootFiles.empty()) {
+            scanUserFolder("user_root", "UserBanks Root", userBanksRoot_, int(banks.size()), false, false);
         }
+        for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false)) {
+            if (sub.isSymbolicLink() || sub.getFileName() == "User") continue;
+            scanUserFolder("user_" + sub.getFileName(), sub.getFileName(), sub, int(banks.size()));
+        }
+    }
+    for (const auto& src : patchManager_.externalSources()) {
+        if (!src.enabled) continue;
+        const juce::File target(src.path);
+        if (!target.exists()) continue;
+        scanUserFolder("ext_" + src.id, target.getFileNameWithoutExtension(), target, int(banks.size()), true, true);
     }
     patchManager_.setBanks(std::move(banks));
 }
