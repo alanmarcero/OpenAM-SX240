@@ -66,6 +66,31 @@ public:
         return 0.0f;
     }
 
+    struct Entry;
+
+    const Entry *findEntry(const std::atomic<float> *raw) const noexcept
+    {
+        if (raw == nullptr)
+            return nullptr;
+        const auto found = byRaw_.find(raw);
+        return found != byRaw_.end() ? found->second : nullptr;
+    }
+
+    const Entry *findEntry(juce::StringRef id) const noexcept
+    {
+        return find(id);
+    }
+
+    static float valueForEntry(const Entry *entry) noexcept
+    {
+        return entry != nullptr ? entry->effectiveValue() : 0.0f;
+    }
+
+    static bool isLockedEntry(const Entry *entry) noexcept
+    {
+        return entry != nullptr && entry->locked.load(std::memory_order_relaxed);
+    }
+
     void assignCc(juce::StringRef id, int cc) noexcept
     {
         if (auto *entry = find(id)) {
@@ -648,6 +673,7 @@ private:
 
     static_assert(std::atomic<Binding>::is_always_lock_free);
 
+public:
     struct Entry final : juce::AudioProcessorParameter::Listener
     {
         Entry(juce::RangedAudioParameter &param, const std::atomic<float> &host)
@@ -666,15 +692,15 @@ private:
 
         void clearOverride() noexcept
         {
-            auto previous = binding.load();
+            auto previous = binding.load(std::memory_order_relaxed);
             while (std::isfinite(previous.value)
-                   && !binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue})) {}
+                   && !binding.compare_exchange_weak(previous, {previous.cc, kUnsetValue}, std::memory_order_relaxed)) {}
         }
 
         float effectiveValue() const noexcept
         {
-            const float value = binding.load().value;
-            return std::isfinite(value) ? value : raw.load();
+            const float value = binding.load(std::memory_order_relaxed).value;
+            return std::isfinite(value) ? value : raw.load(std::memory_order_relaxed);
         }
 
         juce::RangedAudioParameter &parameter;
@@ -683,6 +709,8 @@ private:
         std::atomic<CcRange> range{CcRange{}};
         std::atomic<bool> locked{false};
     };
+
+private:
 
     void setNormalizedParam(Entry &entry, float norm01)
     {

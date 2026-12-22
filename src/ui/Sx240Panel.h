@@ -26,7 +26,7 @@ public:
     std::function<void(const juce::String&, const juce::String&, int, bool, bool, const juce::String&)> onHoverInfo;
     std::function<void()> onToggleParamOverlay;
 
-    void setQwertyEnabled(bool enabled) noexcept { qwertyEnabled_ = enabled; setWantsKeyboardFocus(enabled); }
+    void setQwertyEnabled(bool) noexcept { setWantsKeyboardFocus(false); }
     void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
     void setKeyboardVisible(bool visible);
     // Empty when the face, hit targets, and the volume / key / mod paths check out.
@@ -72,6 +72,7 @@ private:
         juce::Rectangle<float> rect;
     };
 
+    void markFrameDirty() noexcept { frameDirty_ = true; repaint(); }
     void timerCallback() override;
     void buildGeometry();
     void buildSurfaceCache();
@@ -118,6 +119,9 @@ private:
     juce::Image frameImage_;
     juce::Image bloomSrc_;
     juce::Image bloomTmp_;
+    bool frameDirty_ = true;
+    bool hasPaintedOnce_ = false;
+    bool prevHadAudio_ = false;
 
     juce::Rectangle<float> vfdRect_;
     juce::Rectangle<float> kawaiLogoRect_;
@@ -155,7 +159,6 @@ private:
     bool draggingLowerVol_ = false;
     float sliderDragNorm_ = 0.0f;
     float sliderDragLastY_ = 0.0f;
-    bool qwertyEnabled_ = false;
     bool scrollWheelEnabled_ = true;
     bool keyboardVisible_ = true;
     juce::RangedAudioParameter* activeGestureParam_ = nullptr;
@@ -164,7 +167,6 @@ private:
     void endGesture();
 
     int mouseKeyDown_ = -1;
-    std::array<bool, 61> qwertyKeys_{};
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
 

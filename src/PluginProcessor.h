@@ -231,6 +231,7 @@ private:
         std::array<uint8_t, 70> lower{};
         uint8_t modeByte = 0;
         bool valid = false;
+        bool ccIdle = true;
     };
 
     struct DeferredMidiMsg {
@@ -340,6 +341,11 @@ private:
     float lastCpuPct_ = 0.0f;
 
     std::array<float, 28> lastRtParams_{};
+    std::array<const MidiCcMapping::Entry*, 28> ccRtEntries_{};
+    uint64_t lastUndoHash_ = 0;
+    int lastObservedHwProg_ = -1;
+    std::array<uint8_t, 70> lastSyncedUpper_{};
+    bool hasSyncedUpper_ = false;
 
     std::atomic<int> currentProgram_{ 0 };
     std::atomic<bool> restoringState_{ false };

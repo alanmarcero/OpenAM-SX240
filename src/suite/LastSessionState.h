@@ -291,7 +291,15 @@ private:
     }
 
     void parameterValueChanged(int, float) override { markDirty(); }
-    void parameterGestureChanged(int, bool) override {}
+    void parameterGestureChanged(int, bool gestureIsStarting) override
+    {
+        if (gestureIsStarting) {
+            activeGestures_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        int cur = activeGestures_.load(std::memory_order_relaxed);
+        while (cur > 0 && !activeGestures_.compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed)) {}
+    }
     void audioProcessorParameterChanged(juce::AudioProcessor *, int, float) override {}
 
     void audioProcessorChanged(juce::AudioProcessor *, const ChangeDetails &details) override
@@ -309,6 +317,12 @@ private:
             return;
         }
         const uint64_t gen = changeGeneration_.load(std::memory_order_acquire);
+        const bool dragging = activeGestures_.load(std::memory_order_relaxed) > 0;
+        if (dragging && pendingTicks_ < 25) {
+            lastObservedGen_ = gen;
+            ++pendingTicks_;
+            return;
+        }
         if (gen != lastObservedGen_) {
             lastObservedGen_ = gen;
             if (++pendingTicks_ < 5)
@@ -325,6 +339,7 @@ private:
     std::atomic<bool> enabled_{false};
     std::atomic<bool> dirty_{false};
     std::atomic<int> suppressDepth_{0};
+    std::atomic<int> activeGestures_{0};
     std::atomic<uint64_t> changeGeneration_{0};
 
     uint64_t lastObservedGen_ = 0;
