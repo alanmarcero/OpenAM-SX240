@@ -18,6 +18,7 @@ project(OpenAMSX240 VERSION ${SX240_VERSION} LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/Zc:lambda>)
 
 include(CTest)
 enable_testing()
@@ -132,6 +133,7 @@ if(SX240_BUILD_PLUGIN)
             OpenAMSX240Presets
             juce::juce_audio_utils
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
         PUBLIC
             juce::juce_recommended_config_flags)
 
@@ -158,6 +160,7 @@ if(SX240_BUILD_PLUGIN)
             OpenAMSX240Presets
             juce::juce_audio_utils
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
         add_test(NAME sx240_ui_suite_checks COMMAND OpenAmSx240Shot --verify-ui)
     endif()
