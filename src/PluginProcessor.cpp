@@ -10,7 +10,7 @@
 
 namespace {
 
-// Mapping from APVTS parameter ID -> Tauntek MIDI CC # (from sx240ccmap.pdf)
+// Mapping from APVTS parameter ID -> Tauntek MIDI CC # (from sx240ccmap.pdf) & Upper NVRAM offset
 struct CcParamDef {
     const char* id;
     const char* name;
@@ -18,36 +18,52 @@ struct CcParamDef {
     uint8_t cc;
     int maxVal;
     int defVal;
+    uint8_t nvramOffset;
+    uint8_t bitMask; // 0 = direct 0..99 byte; non-zero = flag bit inside nvramOffset
 };
 
 constexpr CcParamDef kCcParams[] = {
-    { "vcf_cutoff",   "VCF Cutoff",     "vcf", 74, 99, 55 },
-    { "vcf_res",      "VCF Resonance",  "vcf", 71, 99, 10 },
-    { "vcf_eg_amt",   "VCF EG Amt",     "vcf", 24, 99, 40 },
-    { "vcf_kcv",      "VCF KCV",        "vcf", 25, 99, 25 },
-    { "vcf_lfo",      "VCF LFO Amt",    "vcf", 26, 99, 0  },
-    { "vcf_atk",      "VCF Attack",     "vcf", 28, 99, 10 },
-    { "vcf_dec",      "VCF Decay",      "vcf", 29, 99, 45 },
-    { "vcf_sus",      "VCF Sustain",    "vcf", 30, 99, 50 },
-    { "vcf_rel",      "VCF Release",    "vcf", 31, 99, 45 },
-    { "vca_amt",      "VCA EG Amt",     "vca", 32, 99, 50 },
-    { "vca_atk",      "VCA Attack",     "vca", 73, 99, 5  },
-    { "vca_dec",      "VCA Decay",      "vca", 33, 99, 75 },
-    { "vca_sus",      "VCA Sustain",    "vca", 34, 99, 80 },
-    { "vca_rel",      "VCA Release",    "vca", 72, 99, 45 },
-    { "vca_lfo",      "VCA LFO Amt",    "vca", 92, 99, 0  },
-    { "dco1_pw",      "DCO1 PW/PWM",    "osc", 16, 99, 50 },
-    { "dco2_coarse",  "DCO2 Coarse",    "osc", 18, 99, 49 },
-    { "dco2_fine",    "DCO2 Fine",      "osc", 19, 99, 52 },
-    { "noise",        "Noise Level",    "osc", 23, 99, 0  },
-    { "hpf",          "HPF Cutoff",     "mod", 42, 99, 0  },
-    { "lfo_speed",    "LFO Speed",      "mod", 35, 99, 60 },
-    { "lfo_delay",    "LFO Delay",      "mod", 36, 99, 0  },
-    { "dco_lfo",      "DCO LFO Amt",    "mod", 77, 99, 0  },
-    { "auto_bend",    "Auto Bend",      "mod", 41, 99, 0  },
-    { "porta_speed",  "Porta Speed",    "mod", 5,  99, 0  },
-    { "ensemble",     "Ensemble On",    "mod", 43, 1,  1  }
+    { "vcf_cutoff",   "VCF Cutoff",     "vcf", 74, 99, 55, 0x10, 0x00 },
+    { "vcf_res",      "VCF Resonance",  "vcf", 71, 99, 10, 0x11, 0x00 },
+    { "vcf_eg_amt",   "VCF EG Amt",     "vcf", 24, 99, 40, 0x14, 0x00 },
+    { "vcf_kcv",      "VCF KCV",        "vcf", 25, 99, 25, 0x12, 0x00 },
+    { "vcf_lfo",      "VCF LFO Amt",    "vcf", 26, 99, 0,  0x13, 0x00 },
+    { "vcf_atk",      "VCF Attack",     "vcf", 28, 99, 10, 0x18, 0x00 },
+    { "vcf_dec",      "VCF Decay",      "vcf", 29, 99, 45, 0x19, 0x00 },
+    { "vcf_sus",      "VCF Sustain",    "vcf", 30, 99, 50, 0x1A, 0x00 },
+    { "vcf_rel",      "VCF Release",    "vcf", 31, 99, 45, 0x1B, 0x00 },
+    { "vca_amt",      "VCA EG Amt",     "vca", 32, 99, 50, 0x15, 0x00 },
+    { "vca_atk",      "VCA Attack",     "vca", 73, 99, 5,  0x1C, 0x00 },
+    { "vca_dec",      "VCA Decay",      "vca", 33, 99, 75, 0x1D, 0x00 },
+    { "vca_sus",      "VCA Sustain",    "vca", 34, 99, 80, 0x1E, 0x00 },
+    { "vca_rel",      "VCA Release",    "vca", 72, 99, 45, 0x1F, 0x00 },
+    { "vca_lfo",      "VCA LFO Amt",    "vca", 92, 99, 0,  0x16, 0x00 },
+    { "dco1_pw",      "DCO1 PW/PWM",    "osc", 16, 99, 50, 0x0C, 0x00 },
+    { "dco2_coarse",  "DCO2 Coarse",    "osc", 18, 99, 49, 0x22, 0x00 },
+    { "dco2_fine",    "DCO2 Fine",      "osc", 19, 99, 52, 0x23, 0x00 },
+    { "noise",        "Noise Level",    "osc", 23, 99, 0,  0x0F, 0x00 },
+    { "hpf",          "HPF Cutoff",     "mod", 42, 99, 0,  0x17, 0x00 },
+    { "lfo_speed",    "LFO Speed",      "mod", 35, 99, 60, 0x0E, 0x00 },
+    { "lfo_delay",    "LFO Delay",      "mod", 36, 99, 0,  0x0D, 0x00 },
+    { "dco_lfo",      "DCO LFO Amt",    "mod", 77, 99, 0,  0x0B, 0x00 },
+    { "auto_bend",    "Auto Bend",      "mod", 41, 99, 0,  0x0A, 0x00 },
+    { "porta_speed",  "Porta Speed",    "mod", 5,  99, 0,  0x09, 0x00 },
+    { "ensemble",     "Ensemble On",    "mod", 43, 1,  1,  0x3F, 0x20 }
 };
+
+int readCcParamFromPatch(const CcParamDef& p, const std::array<uint8_t, 70>& upper) noexcept {
+    if (p.bitMask != 0) return (upper[p.nvramOffset] & p.bitMask) != 0 ? 1 : 0;
+    return std::clamp<int>(upper[p.nvramOffset], 0, p.maxVal);
+}
+
+void writeCcParamToPatch(const CcParamDef& p, float val, uint8_t upper[70]) noexcept {
+    if (p.bitMask != 0) {
+        if (val >= 0.5f) upper[p.nvramOffset] |= p.bitMask;
+        else             upper[p.nvramOffset] &= uint8_t(~p.bitMask);
+        return;
+    }
+    upper[p.nvramOffset] = uint8_t(std::clamp(int(std::lround(val)), 0, p.maxVal));
+}
 
 constexpr size_t kNumCcParams = sizeof(kCcParams) / sizeof(kCcParams[0]);
 constexpr uint32_t kStateMagic = 0x53583234u; // 'SX24'
@@ -217,10 +233,13 @@ OpenAmSx240Processor::OpenAmSx240Processor()
 
     apvts_.addParameterListener("master_vol", this);
     apvts_.addParameterListener("lower_vol", this);
+    ccRtEntries_[0] = midiCc_.findEntry("master_vol");
+    ccRtEntries_[1] = midiCc_.findEntry("lower_vol");
     lastRtParams_[0] = apvts_.getRawParameterValue("master_vol")->load();
     lastRtParams_[1] = apvts_.getRawParameterValue("lower_vol")->load();
     for (size_t i = 0; i < kNumCcParams; ++i) {
         apvts_.addParameterListener(kCcParams[i].id, this);
+        ccRtEntries_[2 + i] = midiCc_.findEntry(kCcParams[i].id);
         lastRtParams_[2 + i] = apvts_.getRawParameterValue(kCcParams[i].id)->load();
     }
 
@@ -255,6 +274,63 @@ OpenAmSx240Processor::~OpenAmSx240Processor() {
 }
 
 void OpenAmSx240Processor::timerCallback() {
+    // Sync hardware NVRAM edits / front-panel patch changes back to APVTS so PARAMS overlay stays live.
+    {
+        ActivePatchPod ap;
+        {
+            std::lock_guard<std::mutex> lock(activePatchReadMutex_);
+            ap = activePatchBuf_.read();
+        }
+        if (ap.valid && ap.ccIdle && (!hasSyncedUpper_ || ap.upper != lastSyncedUpper_)) {
+            const bool firstSync = !hasSyncedUpper_;
+            const auto prevUpper = lastSyncedUpper_;
+            lastSyncedUpper_ = ap.upper;
+            hasSyncedUpper_ = true;
+
+            auto suppress = lastSession_.suppressMarkingDirty();
+            restoringState_.store(true, std::memory_order_release);
+            std::vector<std::pair<size_t, float>> synced;
+            synced.reserve(kNumCcParams);
+            for (size_t i = 0; i < kNumCcParams; ++i) {
+                const auto& def = kCcParams[i];
+                if (midiCc_.isLocked(def.id)) continue;
+                const int nextVal = readCcParamFromPatch(def, ap.upper);
+                const int prevVal = firstSync ? -1 : readCcParamFromPatch(def, prevUpper);
+                if (!firstSync && nextVal == prevVal) continue;
+                if (auto* p = apvts_.getParameter(def.id)) {
+                    const int cur = int(std::lround(p->convertFrom0to1(p->getValue())));
+                    if (cur != nextVal)
+                        p->setValueNotifyingHost(p->convertTo0to1(float(nextVal)));
+                }
+                synced.emplace_back(i, float(nextVal));
+            }
+            if (!synced.empty()) {
+                std::lock_guard<std::mutex> lk(boardMutex_);
+                for (const auto& [idx, val] : synced)
+                    lastRtParams_[2 + idx] = val;
+            }
+            restoringState_.store(false, std::memory_order_release);
+        }
+    }
+
+    uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](uint32_t v) {
+        h ^= static_cast<uint64_t>(v);
+        h *= 1099511628211ULL;
+    };
+    mix(static_cast<uint32_t>(currentProgram_.load(std::memory_order_relaxed)));
+    for (size_t i = 0; i < 2 + kNumCcParams; ++i) {
+        float fv = MidiCcMapping::valueForEntry(ccRtEntries_[i]);
+        uint32_t bits = 0;
+        std::memcpy(&bits, &fv, sizeof(bits));
+        mix(bits);
+    }
+    const auto& pod = snapPodBuf_.read();
+    for (uint8_t b : pod.panel.vfdHi) mix(b);
+    for (uint8_t b : pod.panel.vfdLo) mix(b);
+    if (h == lastUndoHash_)
+        return;
+    lastUndoHash_ = h;
     undo_.pushSnapshot(capturePatchStateBlock(), "panel");
 }
 
@@ -524,12 +600,12 @@ void OpenAmSx240Processor::performAllNotesOffLocked(bool silenceAudio, bool rest
 }
 
 void OpenAmSx240Processor::refreshLastRtParamsLocked() {
-    lastRtParams_[0] = midiCc_.valueFor("master_vol");
-    lastRtParams_[1] = midiCc_.valueFor("lower_vol");
+    lastRtParams_[0] = MidiCcMapping::valueForEntry(ccRtEntries_[0]);
+    lastRtParams_[1] = MidiCcMapping::valueForEntry(ccRtEntries_[1]);
     analog_.setMasterVolume(lastRtParams_[0]);
     analog_.setLowerVolume(lastRtParams_[1]);
     for (size_t i = 0; i < kNumCcParams; ++i) {
-        lastRtParams_[2 + i] = midiCc_.valueFor(kCcParams[i].id);
+        lastRtParams_[2 + i] = MidiCcMapping::valueForEntry(ccRtEntries_[2 + i]);
     }
 }
 
@@ -674,23 +750,40 @@ void OpenAmSx240Processor::drainUiCommandsLocked() {
 }
 
 void OpenAmSx240Processor::syncChangedApvtsRtLocked() {
-    const float mv = midiCc_.valueFor("master_vol");
+    const float mv = MidiCcMapping::valueForEntry(ccRtEntries_[0]);
     if (std::fabs(mv - lastRtParams_[0]) > 1e-5f) {
         lastRtParams_[0] = mv;
         analog_.setMasterVolume(mv);
     }
-    const float lv = midiCc_.valueFor("lower_vol");
+    const float lv = MidiCcMapping::valueForEntry(ccRtEntries_[1]);
     if (std::fabs(lv - lastRtParams_[1]) > 1e-5f) {
         lastRtParams_[1] = lv;
         analog_.setLowerVolume(lv);
     }
     const uint8_t ch = board_.activeMidiChannel();
+    const bool useDirectNvram = (activeFirmware_ == FirmwareVariant::Stock) && board_.isReady();
+    uint8_t upper[70]{};
+    uint8_t lower[70]{};
+    uint8_t modeByte = 0;
+    bool nvramDirty = false;
     for (size_t i = 0; i < kNumCcParams; ++i) {
-        const float v = midiCc_.valueFor(kCcParams[i].id);
+        const float v = MidiCcMapping::valueForEntry(ccRtEntries_[2 + i]);
         if (std::fabs(v - lastRtParams_[2 + i]) > 0.25f) {
             lastRtParams_[2 + i] = v;
-            enqueuePacedCcLocked(kCcParams[i].cc, toTauntekCcValue(kCcParams[i], v), ch);
+            if (useDirectNvram) {
+                if (!nvramDirty) {
+                    board_.getActivePatchBuffers(upper, lower, modeByte);
+                    nvramDirty = true;
+                }
+                writeCcParamToPatch(kCcParams[i], v, upper);
+            } else {
+                enqueuePacedCcLocked(kCcParams[i].cc, toTauntekCcValue(kCcParams[i], v), ch);
+            }
         }
+    }
+    if (nvramDirty) {
+        upper[69] = sx240::Sx240Board::computePatchChecksum(upper);
+        board_.setActivePatchBuffers(upper, nullptr, modeByte, false);
     }
 }
 
@@ -1602,6 +1695,28 @@ void OpenAmSx240Processor::publishUiSnapshotLocked() {
     pod.limiterGrDb = safetyLimiter_.gainReductionDb();
     pod.clipped = safetyLimiter_.clipped();
     pod.cpuLoadPct = lastCpuPct_;
+    // Reflect front-panel Bank A-F + 1-8 patch switches from live hardware LEDs into currentProgram_.
+    if (board_.isReady() && btnSeqCount_ == 0 && !seqHolding_) {
+        const uint8_t bankBits = uint8_t(pod.panel.panelLeds[3] & 0xFCu);
+        const uint8_t slotBits = pod.panel.panelLeds[4];
+        if (bankBits != 0 && (bankBits & uint8_t(bankBits - 1u)) == 0 &&
+            slotBits != 0 && (slotBits & uint8_t(slotBits - 1u)) == 0) {
+            int bank = -1;
+            int slot = -1;
+            for (int i = 0; i < 6; ++i) {
+                if (bankBits == uint8_t(1u << (7 - i))) { bank = i; break; }
+            }
+            for (int i = 0; i < 8; ++i) {
+                if (slotBits == uint8_t(1u << (7 - i))) { slot = i; break; }
+            }
+            if (bank >= 0 && slot >= 0) {
+                const int hwProg = bank * 8 + slot;
+                if (lastObservedHwProg_ >= 0 && hwProg != lastObservedHwProg_)
+                    currentProgram_.store(hwProg, std::memory_order_relaxed);
+                lastObservedHwProg_ = hwProg;
+            }
+        }
+    }
     pod.currentProgram = currentProgram_.load(std::memory_order_relaxed);
     for (size_t k = 0; k < 61; ++k) pod.keysDown[k] = uiKeys_[k] || midiKeys_[k];
     copyCStr(pod.statusText, statusText_);
@@ -1617,6 +1732,7 @@ void OpenAmSx240Processor::publishUiSnapshotLocked() {
 
     auto& apSlot = activePatchBuf_.writeSlot();
     apSlot.valid = board_.isReady();
+    apSlot.ccIdle = (ccCount_ == 0 && ccCooldownUs_ == 0 && btnSeqCount_ == 0 && !seqHolding_);
     if (apSlot.valid) {
         board_.getActivePatchBuffers(apSlot.upper.data(), apSlot.lower.data(), apSlot.modeByte);
     }

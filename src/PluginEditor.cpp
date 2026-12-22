@@ -74,11 +74,14 @@ constexpr OverlayParamMeta kOverlayParams[] = {
 
 } // namespace
 
-// Interactive visual parameter editor overlay for SX-240 Tauntek CC parameters & Upper/Lower layers
-class OpenAmSx240Editor::ParamOverlayComponent : public juce::Component {
+// Interactive visual parameter editor overlay for SX-240 CC/NVRAM parameters & Upper/Lower layers
+class OpenAmSx240Editor::ParamOverlayComponent : public juce::Component, private juce::Timer {
 public:
-    ParamOverlayComponent(OpenAmSx240Processor& proc, std::function<void()> onClose)
-        : proc_(proc), onClose_(std::move(onClose)) {
+    using HoverFn = std::function<void(const juce::String&, const juce::String&, int, bool, bool, const juce::String&)>;
+
+    ParamOverlayComponent(OpenAmSx240Processor& proc, std::function<void()> onClose,
+                          bool scrollWheelEnabled, HoverFn onHover)
+        : proc_(proc), onClose_(std::move(onClose)), onHover_(std::move(onHover)) {
         titleLbl_.setText("SX-240 INTERACTIVE PARAMETER EDITOR & LAYER TOOLS", juce::dontSendNotification);
         titleLbl_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         titleLbl_.setColour(juce::Label::textColourId, juce::Colour(0xFF44D8EE));
@@ -103,6 +106,7 @@ public:
         for (const auto& meta : kOverlayParams) {
             auto row = std::make_unique<ParamCell>();
             row->id = meta.id;
+            row->label = meta.label;
             row->lbl.setText(meta.label, juce::dontSendNotification);
             row->lbl.setFont(juce::FontOptions(11.0f, juce::Font::bold));
             row->lbl.setColour(juce::Label::textColourId, juce::Colour(0xFFDCE4EC));
@@ -112,12 +116,21 @@ public:
             row->slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 44, 18);
             row->slider.setTitle(meta.label);
             row->slider.setWantsKeyboardFocus(false);
+            row->slider.setScrollWheelEnabled(scrollWheelEnabled);
             row->slider.addMouseListener(this, false);
             addAndMakeVisible(row->slider);
             row->attach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                 proc_.apvts(), meta.id, row->slider);
             cells_.push_back(std::move(row));
         }
+        startTimerHz(15);
+    }
+
+    ~ParamOverlayComponent() override { stopTimer(); }
+
+    void setScrollWheelEnabled(bool enabled) {
+        for (const auto& c : cells_)
+            c->slider.setScrollWheelEnabled(enabled);
     }
 
     void paint(juce::Graphics& g) override {
@@ -163,9 +176,37 @@ public:
         }
     }
 
+    void mouseEnter(const juce::MouseEvent& e) override {
+        if (!onHover_) return;
+        for (const auto& c : cells_) {
+            if (e.eventComponent == &c->slider || e.originalComponent == &c->slider) {
+                onHover_(c->label, c->slider.getTextFromValue(c->slider.getValue()),
+                         proc_.midiCc().assignment(c->id), proc_.midiCc().isLocked(c->id),
+                         proc_.midiCc().isLearning(c->id), "Drag to edit, right-click for MIDI Learn / Lock");
+                return;
+            }
+        }
+    }
+
+    void mouseExit(const juce::MouseEvent&) override {
+        if (onHover_) onHover_({}, {}, -1, false, false, {});
+    }
+
 private:
+    void timerCallback() override {
+        for (const auto& c : cells_) {
+            if (c->slider.isMouseButtonDown()) continue;
+            auto* raw = proc_.apvts().getRawParameterValue(c->id);
+            if (raw == nullptr) continue;
+            const float eff = proc_.midiCc().valueFor(raw);
+            if (std::fabs(eff - float(c->slider.getValue())) > 0.25f)
+                c->slider.setValue(eff, juce::dontSendNotification);
+        }
+    }
+
     struct ParamCell {
         juce::String id;
+        juce::String label;
         juce::Label lbl;
         juce::Slider slider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
@@ -173,6 +214,7 @@ private:
 
     OpenAmSx240Processor& proc_;
     std::function<void()> onClose_;
+    HoverFn onHover_;
     juce::Label titleLbl_;
     juce::TextButton copyU2LBtn_, copyL2UBtn_, swapBtn_, closeBtn_;
     std::vector<std::unique_ptr<ParamCell>> cells_;
@@ -284,6 +326,7 @@ void OpenAmSx240Editor::applyUiPreferences(const suite::ExtendedSettings& s) {
     setWantsKeyboardFocus(qwertyEnabled_);
     panel_.setQwertyEnabled(qwertyEnabled_);
     panel_.setScrollWheelEnabled(s.scrollWheelEnabled);
+    if (paramOverlay_) paramOverlay_->setScrollWheelEnabled(s.scrollWheelEnabled);
     tooltipWindow_.setMillisecondsBeforeTipAppears(s.tooltipsEnabled ? 550 : 1000000);
     hoverBar_.setVisible(showHoverBar_);
     const auto th = suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF36C2DA));
@@ -343,10 +386,17 @@ void OpenAmSx240Editor::toggleParamOverlay() {
     if (paramOverlay_) { paramOverlay_.reset(); repaint(); return; }
     patchBrowser_.reset();
     settingsDialog_.reset();
-    paramOverlay_ = std::make_unique<ParamOverlayComponent>(processor_, [this] {
-        paramOverlay_.reset();
-        repaint();
-    });
+    paramOverlay_ = std::make_unique<ParamOverlayComponent>(
+        processor_,
+        [this] {
+            paramOverlay_.reset();
+            repaint();
+        },
+        processor_.getExtendedSettings().scrollWheelEnabled,
+        [this](const juce::String& n, const juce::String& v, int cc, bool lck, bool lrn, const juce::String& d) {
+            if (n.isEmpty()) hoverBar_.clearInfo();
+            else             hoverBar_.setInfo(n, v, cc, lck, lrn, d);
+        });
     addAndMakeVisible(*paramOverlay_);
     resized();
 }
@@ -393,10 +443,11 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
             juce::File::getSpecialLocation(juce::File::userHomeDirectory),
             "*.syx;*.sx240patch;*.bin;*.rom");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems,
-                                  [this](const juce::FileChooser& fc) {
-                                      for (const auto& f : fc.getResults()) processor_.importPatchFile(f);
-                                      processor_.rebuildPatchManagerBanks();
-                                      if (patchBrowser_) patchBrowser_->reload();
+                                  [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)](const juce::FileChooser& fc) {
+                                      if (safe == nullptr) return;
+                                      for (const auto& f : fc.getResults()) safe->processor_.importPatchFile(f);
+                                      safe->processor_.rebuildPatchManagerBanks();
+                                      if (safe->patchBrowser_) safe->patchBrowser_->reload();
                                   });
     };
     cb.onExportSyx = [this] {
@@ -405,9 +456,10 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("sx240_bank.syx"),
             "*.syx");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)](const juce::FileChooser& fc) {
+                                      if (safe == nullptr) return;
                                       const auto f = fc.getResult();
-                                      if (f != juce::File()) processor_.savePatchesSysexFile(f);
+                                      if (f != juce::File()) safe->processor_.savePatchesSysexFile(f);
                                   });
     };
     cb.onExportZip = [this] {
@@ -416,9 +468,10 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-SX240-Pack.zip"),
             "*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)](const juce::FileChooser& fc) {
+                                      if (safe == nullptr) return;
                                       const auto f = fc.getResult();
-                                      if (f != juce::File()) processor_.exportPatchPackZip(f);
+                                      if (f != juce::File()) safe->processor_.exportPatchPackZip(f);
                                   });
     };
     cb.onCreateUserBank = [this](const juce::String& n) { processor_.createUserPatchBank(n); if (patchBrowser_) patchBrowser_->reload(); };
@@ -459,9 +512,10 @@ void OpenAmSx240Editor::toggleExtendedSettingsOverlay() {
             "Select Kawai SX-240 Master (16KB) or Slave (8KB) EPROM",
             juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.bin;*.rom");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)](const juce::FileChooser& fc) {
+                                      if (safe == nullptr) return;
                                       const auto f = fc.getResult();
-                                      if (f.existsAsFile()) processor_.importPatchFile(f);
+                                      if (f.existsAsFile()) safe->processor_.importPatchFile(f);
                                   });
     };
     romInfo.onBackupNvram = [this] {
@@ -469,9 +523,10 @@ void OpenAmSx240Editor::toggleExtendedSettingsOverlay() {
             "Save SX-240 8 KB NVRAM Backup",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("sx240_nvram.bin"), "*.bin");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)](const juce::FileChooser& fc) {
+                                      if (safe == nullptr) return;
                                       const auto f = fc.getResult();
-                                      if (f != juce::File()) processor_.exportNvramBackup(f);
+                                      if (f != juce::File()) safe->processor_.exportNvramBackup(f);
                                   });
     };
     romInfo.onRestoreNvram = [this] {
@@ -479,9 +534,10 @@ void OpenAmSx240Editor::toggleExtendedSettingsOverlay() {
             "Restore SX-240 8 KB NVRAM Backup",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.bin");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)](const juce::FileChooser& fc) {
+                                      if (safe == nullptr) return;
                                       const auto f = fc.getResult();
-                                      if (f.existsAsFile()) processor_.importNvramBackup(f);
+                                      if (f.existsAsFile()) safe->processor_.importNvramBackup(f);
                                   });
     };
 
@@ -586,9 +642,13 @@ void OpenAmSx240Editor::focusLost(FocusChangeType /*cause*/) {
 }
 
 bool OpenAmSx240Editor::keyPressed(const juce::KeyPress& key) {
-    if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
-        if (key.getModifiers().isShiftDown()) processor_.performRedo();
-        else                                  processor_.performUndo();
+    if (patchBrowser_ != nullptr || settingsDialog_ != nullptr || paramOverlay_ != nullptr) return false;
+    if (dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+        return false;
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown() && !mods.isAltDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
+        if (mods.isShiftDown()) processor_.performRedo();
+        else                    processor_.performUndo();
         return true;
     }
     if (key == juce::KeyPress::escapeKey) {
@@ -596,7 +656,8 @@ bool OpenAmSx240Editor::keyPressed(const juce::KeyPress& key) {
         processor_.allNotesOff();
         return true;
     }
-    if (!qwertyEnabled_) return false;
+    if (!qwertyEnabled_ || mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())
+        return false;
     const int k = mapQwertyToKey0to60(key.getKeyCode());
     if (k >= 0 && !qwertyDown_[size_t(k)]) {
         qwertyDown_[size_t(k)] = true;

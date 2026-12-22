@@ -249,8 +249,10 @@ Sx240Panel::~Sx240Panel() {
 }
 
 void Sx240Panel::beginGestureFor(const char* paramId) {
+    auto* p = proc_.apvts().getParameter(paramId);
+    if (activeGestureParam_ == p && p != nullptr) return;
     endGesture();
-    if (auto* p = proc_.apvts().getParameter(paramId)) {
+    if (p != nullptr) {
         activeGestureParam_ = p;
         p->beginChangeGesture();
     }
@@ -264,29 +266,52 @@ void Sx240Panel::endGesture() {
 }
 
 void Sx240Panel::refreshSnapshot() {
-    if (snapshotOverride_.has_value()) {
-        snap_ = *snapshotOverride_;
-        return;
-    }
-    snap_ = proc_.getUiSnapshot();
+    const auto next = snapshotOverride_.has_value() ? *snapshotOverride_ : proc_.getUiSnapshot();
+    const bool hasAudioNow = (next.activeVoices != 0)
+                          || next.peakL > 0.002f
+                          || next.peakR > 0.002f;
+    const bool changed = !hasPaintedOnce_
+                      || hasAudioNow
+                      || prevHadAudio_
+                      || next.panel.vfdHi != snap_.panel.vfdHi
+                      || next.panel.vfdLo != snap_.panel.vfdLo
+                      || next.panel.panelLeds != snap_.panel.panelLeds
+                      || next.panel.paramLeds != snap_.panel.paramLeds
+                      || next.activeParamIdx != snap_.activeParamIdx
+                      || next.activeVoices != snap_.activeVoices
+                      || next.lowerVoiceMask != snap_.lowerVoiceMask
+                      || next.romsLoaded != snap_.romsLoaded
+                      || next.hasStockRom != snap_.hasStockRom
+                      || next.memProtectRelease != snap_.memProtectRelease
+                      || next.hostClockSync != snap_.hostClockSync
+                      || next.firmware != snap_.firmware
+                      || std::abs(next.pitchBendLever - snap_.pitchBendLever) > 0.002f
+                      || std::abs(next.modWheel - snap_.modWheel) > 0.002f
+                      || std::abs(next.masterVolume - snap_.masterVolume) > 0.002f
+                      || std::abs(next.lowerVolume - snap_.lowerVolume) > 0.002f
+                      || next.keysDown != snap_.keysDown
+                      || next.statusText != snap_.statusText;
+    snap_ = next;
+    prevHadAudio_ = hasAudioNow;
+    if (changed)
+        markFrameDirty();
 }
 
 void Sx240Panel::setSnapshotOverride(std::optional<OpenAmSx240Processor::UiSnapshot> snap) {
     snapshotOverride_ = std::move(snap);
+    hasPaintedOnce_ = false;
     refreshSnapshot();
-    repaint();
 }
 
 void Sx240Panel::timerCallback() {
     refreshSnapshot();
-    repaint();
 }
 
 void Sx240Panel::setKeyboardVisible(bool visible) {
     if (keyboardVisible_ == visible) return;
     keyboardVisible_ = visible;
     placeUtilityStrip();
-    repaint();
+    markFrameDirty();
 }
 
 float Sx240Panel::utilStripY() const {
@@ -1255,9 +1280,12 @@ void Sx240Panel::addEmissiveBloom(juce::Image& frame) {
 void Sx240Panel::paint(juce::Graphics& windowG) {
     const int lh = currentLogicalH();
     // Software images: Direct2D defers Graphics draws until destruction, hiding them from bloom BitmapData.
-    if (frameImage_.getWidth() != kLogicalW || frameImage_.getHeight() != lh)
+    if (frameImage_.getWidth() != kLogicalW || frameImage_.getHeight() != lh) {
         frameImage_ = juce::Image(juce::Image::ARGB, kLogicalW, lh, true, juce::SoftwareImageType());
+        frameDirty_ = true;
+    }
 
+    if (frameDirty_) {
     {
     juce::Graphics g(frameImage_);
     if (keyboardVisible_)
@@ -1328,8 +1356,11 @@ void Sx240Panel::paint(juce::Graphics& windowG) {
     paintUtilityStrip(g);
     }
     addEmissiveBloom(frameImage_);
+    frameDirty_ = false;
+    hasPaintedOnce_ = true;
+    }
 
-    windowG.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+    windowG.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
     windowG.drawImage(frameImage_, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
 }
 
@@ -1382,14 +1413,9 @@ int Sx240Panel::hitTestKey(juce::Point<float> p) const {
 }
 
 void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
-    if (qwertyEnabled_) grabKeyboardFocus();
     const auto p = toLogical(e.position);
     const bool contextClick = e.mods.isPopupMenu() || e.mods.isAltDown();
 
-    if (const int u = hitTestUtilButton(p); u >= 0) {
-        handleUtilAction(utilButtons_[size_t(u)].id);
-        return;
-    }
     if (volSliderRect_.expanded(6.0f).contains(p)) {
         if (contextClick) {
             proc_.midiCc().showMenu("master_vol", *this);
@@ -1412,6 +1438,12 @@ void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
         sliderDragNorm_ = verticalSliderNorm(lowerSliderRect_, p.y);
         sliderDragLastY_ = p.y;
         proc_.uiSetLowerVolume(sliderDragNorm_);
+        return;
+    }
+    if (contextClick) return;
+
+    if (const int u = hitTestUtilButton(p); u >= 0) {
+        handleUtilAction(utilButtons_[size_t(u)].id);
         return;
     }
     if (vfdRect_.contains(p)) {
@@ -1442,8 +1474,11 @@ void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
     }
     if (const int hb = hitTestHwButton(p); hb >= 0) {
         activeHwBtn_ = hb;
-        proc_.uiSetPanelButton(hwButtons_[size_t(hb)].row, hwButtons_[size_t(hb)].bit, true);
-        repaint();
+        const auto& btn = hwButtons_[size_t(hb)];
+        // Guarantee >= 40 ms switch scan dwell for quick clicks while keeping holds active until mouseUp.
+        proc_.uiPressPanelButton(btn.row, btn.bit, 40);
+        proc_.uiSetPanelButton(btn.row, btn.bit, true);
+        markFrameDirty();
         return;
     }
     if (const int pc = hitTestParamCell(p); pc >= 0) {
@@ -1490,7 +1525,7 @@ void Sx240Panel::mouseDrag(const juce::MouseEvent& e) {
             wheelDragAccum_ -= float(steps) * pxPerDetent;
             wheelAngle_ += float(steps) * 0.24f;
             proc_.uiQueueWheel(steps);
-            repaint();
+            markFrameDirty();
         }
         return;
     }
@@ -1532,7 +1567,7 @@ void Sx240Panel::mouseUp(const juce::MouseEvent&) {
     if (activeHwBtn_ >= 0) {
         proc_.uiSetPanelButton(hwButtons_[size_t(activeHwBtn_)].row, hwButtons_[size_t(activeHwBtn_)].bit, false);
         activeHwBtn_ = -1;
-        repaint();
+        markFrameDirty();
     }
     if (mouseKeyDown_ >= 0) {
         proc_.uiSetKey(mouseKeyDown_, false);
@@ -1541,18 +1576,22 @@ void Sx240Panel::mouseUp(const juce::MouseEvent&) {
 }
 
 void Sx240Panel::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu()) return;
     const auto p = toLogical(e.position);
     if (modWheelRect_.expanded(4.0f).contains(p)) {
+        draggingMod_ = false;
         proc_.uiSetModWheel(0.0f);
         return;
     }
     if (volSliderRect_.expanded(6.0f).contains(p)) {
+        draggingVol_ = false;
         beginGestureFor("master_vol");
         proc_.uiSetMasterVolume(0.85f);
         endGesture();
         return;
     }
     if (lowerSliderRect_.expanded(6.0f).contains(p)) {
+        draggingLowerVol_ = false;
         beginGestureFor("lower_vol");
         proc_.uiSetLowerVolume(0.35f);
         endGesture();
@@ -1568,7 +1607,7 @@ void Sx240Panel::mouseMove(const juce::MouseEvent& e) {
         hoverHwBtn_ = nh;
         hoverUtilBtn_ = nu;
         hoverParamCell_ = np;
-        repaint();
+        markFrameDirty();
     }
     if (!onHoverInfo) return;
     if (volSliderRect_.expanded(6.0f).contains(p)) {
@@ -1593,17 +1632,49 @@ void Sx240Panel::mouseMove(const juce::MouseEvent& e) {
         onHoverInfo("SX-240 Parameter", nm, -1, false, false, "Click to select parameter on the front panel");
         return;
     }
+    if (nh >= 0) {
+        const auto& b = hwButtons_[size_t(nh)];
+        const juce::String nm = b.subLabel.isNotEmpty() ? (b.label + " " + b.subLabel) : (b.label.isNotEmpty() ? b.label : "CURSOR");
+        onHoverInfo("Panel Switch", nm, -1, false, false, "Kawai SX-240 front-panel switch");
+        return;
+    }
+    if (nu >= 0) {
+        onHoverInfo("Utility", utilButtons_[size_t(nu)].label, -1, false, false, "SX-240 utility action");
+        return;
+    }
+    if (vfdRect_.contains(p)) {
+        onHoverInfo("VFD Display", snap_.vfdAscii, -1, false, false, "Click for patch menu; scroll to increment/decrement");
+        return;
+    }
+    if (memProtectRect_.contains(p)) {
+        onHoverInfo("Memory Protect", snap_.memProtectRelease ? "Release (Write Enabled)" : "Protected",
+                    -1, false, false, "Click to toggle NVRAM write protect");
+        return;
+    }
+    if (benderRect_.expanded(4.0f).contains(p)) {
+        onHoverInfo("Pitch Bender", juce::String(juce::roundToInt(snap_.pitchBendLever * 100.0f)) + "%",
+                    -1, false, false, "Drag left/right to bend pitch");
+        return;
+    }
+    if (modWheelRect_.expanded(4.0f).contains(p)) {
+        onHoverInfo("Modulation Slider", juce::String(juce::roundToInt(snap_.modWheel * 100.0f)) + "%",
+                    -1, false, false, "Drag or scroll for LFO modulation (double-click=reset)");
+        return;
+    }
     onHoverInfo({}, {}, -1, false, false, {});
 }
 
 void Sx240Panel::mouseExit(const juce::MouseEvent&) {
-    hoverHwBtn_ = hoverUtilBtn_ = hoverParamCell_ = -1;
     if (onHoverInfo) onHoverInfo({}, {}, -1, false, false, {});
-    repaint();
+    if (hoverHwBtn_ < 0 && hoverUtilBtn_ < 0 && hoverParamCell_ < 0)
+        return;
+    hoverHwBtn_ = hoverUtilBtn_ = hoverParamCell_ = -1;
+    markFrameDirty();
 }
 
 void Sx240Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
     if (!scrollWheelEnabled_ || std::fabs(wheel.deltaY) < 1e-4f) return;
+    if (draggingVol_ || draggingLowerVol_ || draggingMod_ || draggingWheel_ || draggingBender_) return;
     const auto p = toLogical(e.position);
     const float fineScale = e.mods.isShiftDown() ? 0.25f : 1.0f;
     if (volSliderRect_.expanded(8.0f).contains(p)) {
@@ -1627,33 +1698,14 @@ void Sx240Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWhee
         if (dir != 0) {
             wheelAngle_ += float(dir) * 0.28f;
             proc_.uiQueueWheel(dir);
-            repaint();
+            markFrameDirty();
         }
     }
 }
 
 bool Sx240Panel::keyPressed(const juce::KeyPress&) { return false; }
 
-bool Sx240Panel::keyStateChanged(bool) {
-    if (!qwertyEnabled_) return false;
-    struct KeyMap { int vk; int keyIdx; };
-    static constexpr KeyMap kMap[] = {
-        {'Z', 12}, {'S', 13}, {'X', 14}, {'D', 15}, {'C', 16}, {'V', 17},
-        {'G', 18}, {'B', 19}, {'H', 20}, {'N', 21}, {'J', 22}, {'M', 23},
-        {'Q', 24}, {'2', 25}, {'W', 26}, {'3', 27}, {'E', 28}, {'R', 29},
-        {'5', 30}, {'T', 31}, {'6', 32}, {'Y', 33}, {'7', 34}, {'U', 35}, {'I', 36}
-    };
-    bool changed = false;
-    for (const auto& km : kMap) {
-        const bool down = juce::KeyPress::isKeyCurrentlyDown(km.vk);
-        if (down != qwertyKeys_[size_t(km.keyIdx)]) {
-            qwertyKeys_[size_t(km.keyIdx)] = down;
-            proc_.uiSetKey(km.keyIdx, down);
-            changed = true;
-        }
-    }
-    return changed;
-}
+bool Sx240Panel::keyStateChanged(bool) { return false; }
 
 void Sx240Panel::handleUtilAction(const juce::String& id) {
     if (id == "fw") {
@@ -1686,8 +1738,9 @@ void Sx240Panel::showPatchPopupMenu() {
         menu.addSubMenu(juce::String("Bank ") + bChar, sub);
     }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
-                       [this](int chosen) {
-                           if (chosen >= 1 && chosen <= 48) proc_.uiSelectProgram(chosen - 1);
+                       [safe = juce::Component::SafePointer<Sx240Panel>(this)](int chosen) {
+                           if (safe != nullptr && chosen >= 1 && chosen <= 48)
+                               safe->proc_.uiSelectProgram(chosen - 1);
                        });
 }
 
@@ -1697,18 +1750,19 @@ void Sx240Panel::openRomChooser() {
         juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads"),
         "*.bin;*.rom");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [this](const juce::FileChooser& fc) {
+                              [safe = juce::Component::SafePointer<Sx240Panel>(this)](const juce::FileChooser& fc) {
+                                  if (safe == nullptr) return;
                                   const auto f = fc.getResult();
                                   if (!f.existsAsFile()) return;
                                   const auto sz = f.getSize();
                                   if (sz == 8192) {
-                                      proc_.loadRomsFromFiles({}, f, false);
+                                      safe->proc_.loadRomsFromFiles({}, f, false);
                                       return;
                                   }
                                   if (sz == 16384 || sz == 32768) {
                                       const bool looksStock = f.getFileName().containsIgnoreCase("stock")
                                                            || f.getFileName().containsIgnoreCase("Binary");
-                                      proc_.loadRomsFromFiles(f, {}, looksStock);
+                                      safe->proc_.loadRomsFromFiles(f, {}, looksStock);
                                   }
                               });
 }
@@ -1719,9 +1773,10 @@ void Sx240Panel::openSysexLoadChooser() {
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
         "*.syx");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [this](const juce::FileChooser& fc) {
+                              [safe = juce::Component::SafePointer<Sx240Panel>(this)](const juce::FileChooser& fc) {
+                                  if (safe == nullptr) return;
                                   const auto f = fc.getResult();
-                                  if (f.existsAsFile()) proc_.loadSysexFile(f);
+                                  if (f.existsAsFile()) safe->proc_.loadSysexFile(f);
                               });
 }
 
@@ -1731,9 +1786,10 @@ void Sx240Panel::openSysexSaveChooser() {
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("sx240_bank.syx"),
         "*.syx");
     fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                              [this](const juce::FileChooser& fc) {
+                              [safe = juce::Component::SafePointer<Sx240Panel>(this)](const juce::FileChooser& fc) {
+                                  if (safe == nullptr) return;
                                   const auto f = fc.getResult();
-                                  if (f != juce::File{}) proc_.savePatchesSysexFile(f);
+                                  if (f != juce::File{}) safe->proc_.savePatchesSysexFile(f);
                               });
 }
 
