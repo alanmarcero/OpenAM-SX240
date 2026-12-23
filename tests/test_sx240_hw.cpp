@@ -182,6 +182,38 @@ int main() {
     board.pressPanelButtonBriefly(4, 7, 40);
     board.stepMicroseconds(150000);
 
+    // Verify smooth 10 ms RMS release tail on booted 8051+8031 *MOVIN* patch (no 2SA798 cutoff cliff)
+    {
+        AnalogEngine relAnalog;
+        relAnalog.setSampleRate(48000.0);
+        board.sendMidiMessage(noteOnA4, 3);
+        double holdL = 0.0, holdR = 0.0, holdPk = 0.0, holdDiff = 0.0;
+        renderAudioMs(board, relAnalog, 220, 48000.0, holdL, holdR, holdPk, holdDiff);
+        const uint8_t relOffA4[3] = { 0x80, 69, 0 };
+        board.sendMidiMessage(relOffA4, 3);
+        double firstRms = 0.0, lastRms = 0.0, prevRms = -1.0, maxDropDb = 0.0;
+        int quietWins = 0;
+        bool cliff = false;
+        int w = 0;
+        while (w < 75) {
+            double wL = 0.0, wR = 0.0, wPk = 0.0, wDiff = 0.0;
+            renderAudioMs(board, relAnalog, 10, 48000.0, wL, wR, wPk, wDiff);
+            const double wrms = std::sqrt(0.5 * (wL * wL + wR * wR));
+            if (w == 0) firstRms = wrms;
+            lastRms = wrms;
+            if (wrms > 1.5e-6 && wrms < 5.0e-4) ++quietWins;
+            if (prevRms > 0.0126 && wrms < 1.5e-5) cliff = true;
+            if (prevRms > 0.0 && wrms > 1.5e-5)
+                maxDropDb = std::max(maxDropDb, 20.0 * std::log10(prevRms / wrms));
+            prevRms = wrms;
+            ++w;
+        }
+        std::printf("    *MOVIN* 8051+8031 release: first=%.4f last=%.7f maxDrop=%.2f dB quietWins=%d\n",
+                    firstRms, lastRms, maxDropDb, quietWins);
+        check(firstRms > 0.03 && !cliff && maxDropDb < 12.0 && quietWins >= 2 && lastRms < 1.0e-5,
+              "Booted 8051+8031 *MOVIN* release fades smoothly through <-66 dB tail to silence");
+    }
+
     // Test Pitch Bender via Slave's real SAR ADC (P3.2 comparator)!
     board.sendMidiMessage(noteOnA4, 3);
     board.stepMicroseconds(80000);
