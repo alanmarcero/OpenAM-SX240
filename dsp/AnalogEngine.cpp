@@ -699,8 +699,17 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
         const double filtered = -voice.vcf.processOversampled(subVcf, cutoffHz, voice.smoothRes);
 
         // ======================== DUAL-PNP 2SA798 PER-VOICE VCA ========================
+        // Smooth BJT subthreshold tail below the 2.7% Vbe knee avoids an abrupt release cliff at vcaEnv=0.027.
         const double vcaIn = voice.vcaInHp.processFixed(filtered);
-        const double vcaCtrl = std::max(0.0, (vcaEnv - 0.027) / (1.0 - 0.027));
+        constexpr double kVcaOffset = 0.027;
+        constexpr double kVcaKnee = 1.25 * kVcaOffset;
+        constexpr double kInvVcaSpan = 1.0 / (1.0 - kVcaOffset);
+        double vcaCtrl = (vcaEnv - kVcaOffset) * kInvVcaSpan;
+        if (vcaEnv < kVcaKnee) {
+            const double u = std::max(0.0, vcaEnv) * (1.0 / kVcaKnee);
+            const double u2 = u * u;
+            vcaCtrl = ((kVcaKnee - kVcaOffset) * kInvVcaSpan) * u2 * u2 * u;
+        }
         const double voiceOut = voice.i42Lp.process(TwoSa798Vca::process(vcaIn, vcaCtrl * voice.gainTol));
 
         (isLogicalLower ? lowerBus : upperBus) += voiceOut;
@@ -740,7 +749,7 @@ void AnalogEngine::processSampleMulti(const VoiceBoardState& hw, float& outL, fl
         : (0.4059 * (wetSendU + wetSendL));
 
     const double ensGate = std::max(upperEnsSend_, lowerEnsSend_);
-    const bool anyEnsActive = upperEnsemOn || lowerEnsemOn || ensGate > 1e-4;
+    const bool anyEnsActive = upperEnsemOn || lowerEnsemOn || ensGate > 1e-5;
 
     double ensL = 0.0;
     double ensR = 0.0;

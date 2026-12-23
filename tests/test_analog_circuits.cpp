@@ -1251,6 +1251,52 @@ int main() {
             check(cutEnv > 0.015 && cutR < 1e-4 && onR > 5e-3,
                   "2SA798 VCA mutes below 2.7% emitter cutoff and opens cleanly above it");
 
+            // Smooth 10 ms RMS release tail across 2SA798 2.7% Vbe knee (no abrupt cliff at vcaEnv=0.027)
+            {
+                AnalogEngine relEng;
+                relEng.setSampleRate(48000.0);
+                relEng.setVintageDrift(0.0f);
+                VoiceBoardState relHw = makeNeutralHw();
+                relHw.shDac[0x19] = 3;
+                relHw.gateLatch = 0x01;
+                relHw.shDac[0x26] = 0;
+                relHw.upperVcaEgDiv = { 6, 15, 180 };
+                int s = 0;
+                while (s < 7200) {
+                    float l = 0.0f, r = 0.0f;
+                    relEng.processSample(relHw, l, r);
+                    ++s;
+                }
+                relHw.gateLatch = 0x00;
+                double firstRms = 0.0, lastRms = 0.0, prevRms = -1.0, maxDropDb = 0.0;
+                int quietWins = 0;
+                bool cliff = false;
+                int w = 0;
+                while (w < 80) {
+                    double sq = 0.0;
+                    int k = 0;
+                    while (k < 480) {
+                        float l = 0.0f, r = 0.0f;
+                        relEng.processSample(relHw, l, r);
+                        sq += 0.5 * (double(l) * l + double(r) * r);
+                        ++k;
+                    }
+                    const double wrms = std::sqrt(sq / 480.0);
+                    if (w == 0) firstRms = wrms;
+                    lastRms = wrms;
+                    if (wrms > 1.5e-6 && wrms < 5.0e-4) ++quietWins;
+                    if (prevRms > 0.0126 && wrms < 1.5e-5) cliff = true;
+                    if (prevRms > 0.0 && wrms > 1.5e-5)
+                        maxDropDb = std::max(maxDropDb, 20.0 * std::log10(prevRms / wrms));
+                    prevRms = wrms;
+                    ++w;
+                }
+                std::printf("  2SA798 release tail: first=%.4f last=%.7f maxDrop=%.2f dB quietWins=%d\n",
+                            firstRms, lastRms, maxDropDb, quietWins);
+                check(firstRms > 0.03 && !cliff && maxDropDb < 12.0 && quietWins >= 2 && lastRms < 1.0e-6,
+                      "2SA798 VCA release fades smoothly through <-66 dB tail without 2.7% cutoff cliff");
+            }
+
             auto hpfFundDb = [](uint16_t hpfDac) {
                 AnalogEngine e;
                 e.setSampleRate(48000.0);
