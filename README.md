@@ -1,8 +1,8 @@
 # OpenAM-SX240
 
-Hardware-level emulator of the 1984 Kawai SX-240 8-voice programmable polyphonic analog synthesizer, packaged as a VST3, AU, LV2, and Standalone instrument. It executes the original dual Intel P8031AH (MCS-51) Master and Slave firmware ROMs in lockstep at 12.000 MHz and drives a circuit-level model of the SYN-54 analog voice board and ST-17 triple-phase BBD ensemble directly from the Slave CPU's live 8253 PIT dividers, 48-channel sample-and-hold DAC, and hardware latches.
+Hardware-level emulator of the 1984 SX-240 8-voice programmable polyphonic analog synthesizer, packaged as a VST3, AU, LV2, and Standalone instrument. It executes the original dual Intel P8031AH (MCS-51) Master and Slave firmware ROMs in lockstep at 12.000 MHz and drives a circuit-level model of the SYN-54 analog voice board and ST-17 triple-phase BBD ensemble directly from the Slave CPU's live 8253 PIT dividers, 48-channel sample-and-hold DAC, and hardware latches.
 
-Unofficial preservation project: not made, endorsed, or supported by Kawai Musical Instruments.
+Unofficial hardware preservation project; independent software instrument.
 
 ![OpenAM-SX240 hardware panel](docs/screenshots/preview.png)
 
@@ -10,14 +10,14 @@ Unofficial preservation project: not made, endorsed, or supported by Kawai Music
 
 ## Bring your own ROM
 
-No proprietary Kawai or Tauntek EPROM binaries are included in this repository. Supply your own legally dumped Master and Slave EPROM files:
+No proprietary stock or Tauntek EPROM binaries are included in this repository. Supply your own legally dumped Master and Slave EPROM files:
 
 | File | Description | Size |
 |---|---|---|
 | `sx240mst.bin` (`SX240MST.BIN`) | Master 8031 EPROM (Tauntek Enhanced or Stock 27128; 32 KB 27C256 with `0x4000` offset supported) | 16 KB (or 32 KB) |
 | `sx240slv.bin` (`SX240SLV.BIN`) | Slave 8031 EPROM (2764; 32 KB 27C256 with `0x4000` offset supported) | 8 KB (or 32 KB) |
-| `sx240mst_stock.bin` (optional; also accepts `Kawai SX-240 ROM Firmware Binary.bin`) | Original Stock 1984 Kawai Master EPROM for live OS switching | 16 KB |
-| `factpres.syx` (optional; also accepts `patches1.syx`) | 48-patch factory SysEx bank exposed as a read-only **Kawai Factory** bank in the browser | 7,008 bytes |
+| `sx240mst_stock.bin` (`SX240MST_STOCK.BIN`, optional) | Original Stock 1984 SX-240 Master EPROM for live OS switching | 16 KB |
+| `factpres.syx` (optional; also accepts `patches1.syx`) | 48-patch factory SysEx bank exposed as a read-only **SX-240 Factory** bank in the browser | 7,008 bytes |
 | `factseq.syx` (optional) | 8-sequence factory SysEx dump auto-loaded into NVRAM on cold boot | 8,726 bytes |
 
 On startup, OpenAM-SX240 automatically searches:
@@ -31,7 +31,7 @@ You can also load ROMs or `.syx` banks at runtime with the **LOAD ROM** and **LO
 
 ## Bundled preset bank
 
-OpenAM-SX240 ships with **Alan M Bank A** ([presets/Alan_M_SX240_Bank_A.syx](presets/Alan_M_SX240_Bank_A.syx), see [presets/README.md](presets/README.md)) — 48 original user-authored patches by Alan Marcero (20 JP-08 + 28 SH-01A translations; 7,008 bytes, no proprietary firmware or factory presets). It is embedded in the plugin as a read-only bank at the top of the Patch & Bank Browser (clicking a patch loads it into the active slot without overwriting the other 47 slots), and automatically seeds NVRAM on fresh boot when no saved state is present (even if `factpres.syx` / `patches1.syx` is on disk, which remains accessible as a read-only **Kawai Factory** bank).
+OpenAM-SX240 ships with **Alan M Bank A** ([presets/Alan_M_SX240_Bank_A.syx](presets/Alan_M_SX240_Bank_A.syx), see [presets/README.md](presets/README.md)) — 48 original user-authored patches by Alan Marcero (20 JP-08 + 28 SH-01A translations; 7,008 bytes, no proprietary firmware or factory presets). It is embedded in the plugin as a read-only bank at the top of the Patch & Bank Browser (clicking a patch loads it into the active slot without overwriting the other 47 slots), and automatically seeds NVRAM on fresh boot when no saved state is present (even if `factpres.syx` / `patches1.syx` is on disk, which remains accessible as a read-only **SX-240 Factory** bank).
 
 ## Emulated hardware architecture
 
@@ -48,10 +48,10 @@ OpenAM-SX240 ships with **Alan M Bank A** ([presets/Alan_M_SX240_Bank_A.syx](pre
 ![OpenAM-SX240 live parameter editing on the 16-segment VFD](docs/screenshots/param_edit.png)
 
 - 8-character 16-segment crimson `IDENTIFIER` driven from Master ports `0x2600..0x2707`. Click the display to open the patch list.
-- Upper deck laid out like the instrument: `KAWAI`, `VOLUME` and `LOWER` sliders, `PARAMETER CURSOR`, `INCREMENT` wheel, `FAST/VIEW`, `UPPER/LOWER`, and the printed 2×21 parameter matrix on the upper right (tri-color LEDs from Master ports `0x2501..0x2506`). Click a cell, or move with the cursor keys and the wheel.
+- Upper deck laid out like the instrument: `OPENAM`, `VOLUME` and `LOWER` sliders, `PARAMETER CURSOR`, `INCREMENT` wheel, `FAST/VIEW`, `UPPER/LOWER`, front-panel `UNISON` module (`UNISON`, `MODE` with right-click Model/Body/Vintage calibration, `VOICES`, `DETUNE`, `SPREAD`), and the printed 2×21 parameter matrix on the upper right (tri-color LEDs from Master ports `0x2501..0x2506`). Click a cell, or move with the cursor keys and the wheel.
 - Lower deck laid out like the instrument: horizontal `BENDER`, `LFO START` / `DISABLE`, `KEY MODE`, `LOWER`, `UPPER`, `BANK A–F`, `SEQUENCER`, `TONE/SEQ. MEMORY 1–8`, `MEMORY PROTECT`, `WRITE`, `TAPE`, `EXCHANGE`, `TUNE`, and the striped `SX-240` mark.
 - Patch-naming legend and playable 61-key C2–C7 keyboard. ROM load, SysEx, firmware, clock sync, reboot, the parameter editor, scope, voice meters, and the extra mod slider sit in a strip under the keys, off the hardware face.
-- Live firmware switching from the strip under the keyboard between **Tauntek Enhanced OS** (dual MIDI channels, full CC control across 40+ parameters, SysEx dump/load, step sequencer) and **Stock 1984 Kawai OS**.
+- Live firmware switching from the strip under the keyboard between **Tauntek Enhanced OS** (dual MIDI channels, full CC control across 40+ parameters, SysEx dump/load, step sequencer) and **Stock 1984 OS**.
 - Full 8 KB battery-backed NVRAM persistence in DAW plugin state, DAW parameter automation paced through Tauntek CCs, optional DAW BPM -> hardware `CLKI` sync for the onboard sequencer, and `.syx` import/export.
 
 ## Hardware verification
@@ -104,4 +104,4 @@ Outputs are written under `build/OpenAMSX240_artefacts/Release/` (`VST3/OpenAM-S
 
 ## License
 
-Licensed under the [MIT License](LICENSE). Kawai and SX-240 are trademarks of Kawai Musical Instruments Manufacturing Co., Ltd. and are used solely for factual reference.
+Licensed under the [MIT License](LICENSE).

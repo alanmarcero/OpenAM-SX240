@@ -223,7 +223,7 @@ private:
 OpenAmSx240Editor::OpenAmSx240Editor(OpenAmSx240Processor& proc)
     : AudioProcessorEditor(&proc), processor_(proc), panel_(proc) {
     setTitle("OpenAM-SX240");
-    setDescription("Hardware-Level 1984 Kawai SX-240 Synthesizer Emulator");
+    setDescription("Hardware-Level 1984 SX-240 Synthesizer Emulator");
     setWantsKeyboardFocus(false);
 
     addAndMakeVisible(panel_);
@@ -439,7 +439,7 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
     cb.onPastePatch = [this] { processor_.pastePatchFromClipboard(); };
     cb.onImportFiles = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Import Kawai SX-240 Patches / SysEx / ROM",
+            "Import SX-240 Patches / SysEx / ROM",
             juce::File::getSpecialLocation(juce::File::userHomeDirectory),
             "*.syx;*.sx240patch;*.bin;*.rom");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems,
@@ -452,7 +452,7 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
     };
     cb.onExportSyx = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Export Kawai SX-240 48-Patch Bank (.syx)",
+            "Export SX-240 48-Patch Bank (.syx)",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("sx240_bank.syx"),
             "*.syx");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -464,7 +464,7 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
     };
     cb.onExportZip = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Export Kawai SX-240 Patch Pack (.zip)",
+            "Export SX-240 Patch Pack (.zip)",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-SX240-Pack.zip"),
             "*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -509,7 +509,7 @@ void OpenAmSx240Editor::toggleExtendedSettingsOverlay() {
     auto romInfo = processor_.buildHardwareRomInfo();
     romInfo.onBrowseRom = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Select Kawai SX-240 Master (16KB) or Slave (8KB) EPROM",
+            "Select SX-240 Master (16KB) or Slave (8KB) EPROM",
             juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.bin;*.rom");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                                   [safe = juce::Component::SafePointer<OpenAmSx240Editor>(this)](const juce::FileChooser& fc) {
@@ -593,7 +593,7 @@ void OpenAmSx240Editor::paintOverChildren(juce::Graphics& g) {
     g.drawRoundedRectangle(b, 10.0f, 2.5f);
     g.setFont(juce::Font(juce::FontOptions(22.0f).withStyle("Bold")));
     g.setColour(juce::Colours::white);
-    g.drawText("DROP KAWAI SX-240 ROM (.BIN / .ROM) OR SYSEX (.SYX)",
+    g.drawText("DROP SX-240 ROM (.BIN / .ROM) OR SYSEX (.SYX)",
                b.toNearestInt(), juce::Justification::centred);
 }
 

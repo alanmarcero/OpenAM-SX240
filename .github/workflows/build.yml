@@ -1,4 +1,4 @@
-# Builds OpenAM-SX240 (1984 Kawai SX-240 Hardware-Level Emulator) for Windows (VST3, CLAP, Standalone),
+# Builds OpenAM-SX240 (1984 SX-240 Hardware-Level Emulator) for Windows (VST3, CLAP, Standalone),
 # macOS (VST3, AU, CLAP, Standalone; Universal arm64+x86_64), and Linux (VST3, LV2, CLAP, Standalone).
 name: build
 

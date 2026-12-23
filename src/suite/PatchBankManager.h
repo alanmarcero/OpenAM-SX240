@@ -933,7 +933,7 @@ public:
         return in.read(outChunk.getData(), static_cast<int>(chunkSize)) == static_cast<int>(chunkSize);
     }
 
-    // Legacy Yamaha An1xEdit (.an1) file parser: extracts embedded Yamaha 0xF0..0xF7 SysEx voice dumps.
+    // Legacy An1xEdit (.an1) file parser: extracts embedded 0xF0..0xF7 SysEx voice dumps.
     static bool extractAn1SysexMessages(const uint8_t *data, size_t len,
                                         std::vector<std::vector<uint8_t>> &outMessages)
     {

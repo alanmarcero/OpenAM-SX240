@@ -46,7 +46,7 @@ struct PanelHardwareState {
     std::array<uint8_t, 8> paramLeds{}; // 0x2500..0x2507 (42 parameter matrix LEDs across [0..5])
 };
 
-// Complete Kawai SX-240 Dual-8031 Digital Board Emulator.
+// Complete SX-240 Dual-8031 Digital Board Emulator.
 class Sx240Board {
 public:
     static constexpr double kCpuClockHz = 12000000.0;
@@ -63,7 +63,7 @@ public:
                   const uint8_t* slaveRom, size_t slaveSize);
     bool loadRomFiles(const std::string& masterPath, const std::string& slavePath);
 
-    // Load Kawai/Tauntek SysEx (.syx) directly into Master 8 KB battery-backed NVRAM
+    // Load SX-240 / Tauntek SysEx (.syx) directly into Master 8 KB battery-backed NVRAM
     // (supports 0x06 patch dumps, 0x07 sequence dumps, 0x08 sequence extra data).
     // Returns number of decoded SysEx blocks applied.
     int loadSysexToNvram(const uint8_t* data, size_t size);

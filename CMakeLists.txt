@@ -1,4 +1,4 @@
-# OpenAM-SX240 — Hardware-Level Kawai SX-240 Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
+# OpenAM-SX240 — Hardware-Level SX-240 Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
@@ -162,6 +162,9 @@ if(SX240_BUILD_PLUGIN)
             juce::juce_gui_extra
             $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
+        if(MSVC)
+            target_link_options(OpenAmSx240Shot PRIVATE /STACK:16777216)
+        endif()
         add_test(NAME sx240_ui_suite_checks COMMAND OpenAmSx240Shot --verify-ui)
     endif()
 endif()

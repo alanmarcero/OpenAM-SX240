@@ -10,7 +10,7 @@
 
 namespace sx240 {
 
-// Circuit-level replication of the Kawai SX-240 SYN-54 Voice Board + ST-17 Ensemble Board.
+// Circuit-level replication of the SX-240 SYN-54 Voice Board + ST-17 Ensemble Board.
 // Driven directly from the emulated Slave 8031 CPU's live hardware outputs:
 //   - 10x Intel 8253 PIT divisors (Upper/Lower prescalers, 8x DCO-1, 8x DCO-2, 12x EG clocks)
 //   - 48x 10-bit S&H CD4051 DAC voltages (Slope CV, SSM2044 Cutoff/Res/EG/LFO, PW/PWM, HPF, VCA, Noise)
@@ -64,7 +64,7 @@ private:
             return y;
         }
     };
-    // Circuit-level Kawai SX-210 / SX-240 Switched-Resistor ADSR:
+    // Circuit-level SX-210 / SX-240 Switched-Resistor ADSR:
     // Intel 8253 Mode 2 pulse stream + CD4066 bilateral switch + R1 = 3.3k + C1 = 100nF + TL082 + NJM4558
     struct SwitchedResistorAdsr {
         enum Stage { Idle, Attack, Decay, Release };

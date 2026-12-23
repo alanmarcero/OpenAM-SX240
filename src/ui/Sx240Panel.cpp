@@ -25,7 +25,7 @@ struct ParamCellInfo {
     uint8_t iconKind;
 };
 
-// Exact 42-parameter Kawai SX-240 matrix (Master ROM 0x22FC & 0x2060..0x22DF)
+// Exact 42-parameter SX-240 matrix (Master ROM 0x22FC & 0x2060..0x22DF)
 constexpr ParamCellInfo kParamCells[42] = {
     { "CHORD",  "MEMORY", 6, 7, false, 0 },
     { "KYBD",   "ASSIGN", 5, 7, false, 0 },
@@ -233,12 +233,59 @@ juce::Point<float> voiceLedPoint(juce::Rectangle<float> area, int index) {
     return { x, area.getCentreY() + 1.0f };
 }
 
+suite::AnalogUnisonStrip::Theme makeSx240UnisonTheme() {
+    suite::AnalogUnisonStrip::Theme t;
+    t.layout = suite::AnalogUnisonStrip::LayoutKind::WideStrip;
+    t.controlKind = suite::AnalogUnisonStrip::ControlKind::HorizontalFader;
+    t.drawWell = true;
+    t.roundLed = false;
+    t.cornerRadius = 2.0f;
+
+    t.wellTop = juce::Colour(0xFF1A1D22);
+    t.wellBot = juce::Colour(0xFF131519);
+    t.wellBorder = juce::Colour(0xD82EB6CC);
+    t.ruleCol = juce::Colour(kColCyan);
+    t.headerInk = juce::Colour(kColWhite);
+    t.labelInk = juce::Colour(0xFFDAD5C8);
+    t.valueInk = juce::Colour(0xFF53DCF2);
+
+    t.btnOffTop = juce::Colour(0xFF3E444D);
+    t.btnOffBot = juce::Colour(0xFF262A31);
+    t.btnOnTop = juce::Colour(0xFFE08C14);
+    t.btnOnBot = juce::Colour(0xFFA85C06);
+    t.analogOnTop = juce::Colour(0xFF2BA8BE);
+    t.analogOnBot = juce::Colour(0xFF116D80);
+    t.btnInkDark = juce::Colour(0xFF111316);
+    t.btnInkLight = juce::Colour(0xFFF5F2EA);
+
+    t.ledOff = juce::Colour(0xFF3A1A18);
+    t.ledOn = juce::Colour(kLedRed);
+    t.ledCore = juce::Colour(0xFFFFEAE2);
+
+    t.slotBg = juce::Colour(0xFF070809);
+    t.trackFill = juce::Colour(kColCyan);
+    t.capTop = juce::Colour(0xFFFFD84A);
+    t.capBot = juce::Colour(0xFFE0A010);
+    t.capAccent = juce::Colour(0xFF1E1706);
+    return t;
+}
+
 } // namespace
 
-Sx240Panel::Sx240Panel(OpenAmSx240Processor& proc) : proc_(proc) {
+Sx240Panel::Sx240Panel(OpenAmSx240Processor& proc)
+    : proc_(proc), unisonStrip_(proc.apvts(), makeSx240UnisonTheme()) {
     setWantsKeyboardFocus(false);
+    unisonStrip_.onParamContextMenu = [this](const juce::String& pid, juce::Component& anchor, const juce::MouseEvent&) {
+        proc_.midiCc().showMenu(pid, anchor);
+    };
+    unisonStrip_.onUndoCheckpoint = [this](const char* lbl) {
+        proc_.pushUndoSnapshot(lbl);
+        proc_.markSessionStateDirty();
+    };
+    addAndMakeVisible(unisonStrip_);
     buildGeometry();
     buildSurfaceCache();
+    layoutUnisonStrip();
     refreshSnapshot();
     startTimerHz(30);
 }
@@ -293,6 +340,7 @@ void Sx240Panel::refreshSnapshot() {
                       || next.statusText != snap_.statusText;
     snap_ = next;
     prevHadAudio_ = hasAudioNow;
+    unisonStrip_.syncFromProcessor();
     if (changed)
         markFrameDirty();
 }
@@ -311,6 +359,7 @@ void Sx240Panel::setKeyboardVisible(bool visible) {
     if (keyboardVisible_ == visible) return;
     keyboardVisible_ = visible;
     placeUtilityStrip();
+    layoutUnisonStrip();
     markFrameDirty();
 }
 
@@ -370,11 +419,12 @@ void Sx240Panel::buildSurfaceCache() {
 
 void Sx240Panel::buildGeometry() {
     hwButtons_.clear();
-    kawaiLogoRect_ = { 48.0f, 26.0f, 156.0f, 26.0f };
+    brandLogoRect_ = { 48.0f, 26.0f, 156.0f, 26.0f };
     volSliderRect_ = { 56.0f, 60.0f, 24.0f, 102.0f };
     lowerSliderRect_ = { 124.0f, 60.0f, 24.0f, 102.0f };
     wheelRect_ = { 248.0f, 52.0f, 82.0f, 82.0f };
     vfdRect_ = { 396.0f, 34.0f, 284.0f, 104.0f };
+    unisonRect_ = { 988.0f, 158.0f, 480.0f, 49.0f };
     sxLogoRect_ = { 988.0f, 222.0f, 470.0f, 76.0f };
     benderRect_ = { 48.0f, 304.0f, 126.0f, 44.0f };
     memProtectRect_ = { 988.0f, 306.0f, 64.0f, 78.0f };
@@ -470,7 +520,19 @@ void Sx240Panel::placeUtilityStrip() {
     modWheelRect_ = { 1462.0f, y + 4.0f, 18.0f, 26.0f };
 }
 
-void Sx240Panel::resized() {}
+void Sx240Panel::layoutUnisonStrip() {
+    const int uw = juce::roundToInt(unisonRect_.getWidth());
+    const int uh = juce::roundToInt(unisonRect_.getHeight());
+    unisonStrip_.setBounds(0, 0, uw, uh);
+    const float sx = float(std::max(1, getWidth())) / float(kLogicalW);
+    const float sy = float(std::max(1, getHeight())) / float(std::max(1, currentLogicalH()));
+    unisonStrip_.setTransform(
+        juce::AffineTransform::translation(unisonRect_.getX(), unisonRect_.getY()).scaled(sx, sy));
+}
+
+void Sx240Panel::resized() {
+    layoutUnisonStrip();
+}
 
 juce::Point<float> Sx240Panel::toLogical(juce::Point<float> p) const {
     return { p.x * float(kLogicalW) / float(std::max(1, getWidth())),
@@ -616,11 +678,11 @@ void Sx240Panel::paintRearLegend(juce::Graphics& g) {
     }
 }
 
-void Sx240Panel::paintKawaiLogo(juce::Graphics& g, juce::Rectangle<float> r) {
+void Sx240Panel::paintBrandLogo(juce::Graphics& g, juce::Rectangle<float> r) {
     g.setColour(juce::Colour(0xFFF3F0E8));
-    auto font = juce::Font(juce::FontOptions("Georgia", 26.0f, juce::Font::bold)).withExtraKerningFactor(0.08f);
+    auto font = juce::Font(juce::FontOptions("Georgia", 24.0f, juce::Font::bold)).withExtraKerningFactor(0.06f);
     g.setFont(font);
-    g.drawText("KAWAI", r.toNearestInt(), juce::Justification::centredLeft, false);
+    g.drawText("OPENAM", r.toNearestInt(), juce::Justification::centredLeft, false);
 }
 
 void Sx240Panel::paintSx240Logo(juce::Graphics& g, juce::Rectangle<float> r) {
@@ -731,7 +793,7 @@ void Sx240Panel::paintFaderCap(juce::Graphics& g, juce::Rectangle<float> track, 
 }
 
 void Sx240Panel::paintFaderSection(juce::Graphics& g) {
-    paintKawaiLogo(g, kawaiLogoRect_);
+    paintBrandLogo(g, brandLogoRect_);
     const float topY = volSliderRect_.getY() + 10.0f;
     const float botY = volSliderRect_.getBottom() - 10.0f;
     const float tickL = volSliderRect_.getX() - 8.0f;
@@ -1635,7 +1697,7 @@ void Sx240Panel::mouseMove(const juce::MouseEvent& e) {
     if (nh >= 0) {
         const auto& b = hwButtons_[size_t(nh)];
         const juce::String nm = b.subLabel.isNotEmpty() ? (b.label + " " + b.subLabel) : (b.label.isNotEmpty() ? b.label : "CURSOR");
-        onHoverInfo("Panel Switch", nm, -1, false, false, "Kawai SX-240 front-panel switch");
+        onHoverInfo("Panel Switch", nm, -1, false, false, "SX-240 front-panel switch");
         return;
     }
     if (nu >= 0) {
@@ -1746,7 +1808,7 @@ void Sx240Panel::showPatchPopupMenu() {
 
 void Sx240Panel::openRomChooser() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Select Kawai SX-240 Master (16KB) or Slave (8KB) EPROM Binary",
+        "Select SX-240 Master (16KB) or Slave (8KB) EPROM Binary",
         juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads"),
         "*.bin;*.rom");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1769,7 +1831,7 @@ void Sx240Panel::openRomChooser() {
 
 void Sx240Panel::openSysexLoadChooser() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Load Kawai SX-240 SysEx Patch / Sequence Dump (.syx)",
+        "Load SX-240 SysEx Patch / Sequence Dump (.syx)",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
         "*.syx");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1782,7 +1844,7 @@ void Sx240Panel::openSysexLoadChooser() {
 
 void Sx240Panel::openSysexSaveChooser() {
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Export All 48 Patches to Kawai SX-240 SysEx (.syx)",
+        "Export All 48 Patches to SX-240 SysEx (.syx)",
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("sx240_bank.syx"),
         "*.syx");
     fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -1809,14 +1871,23 @@ juce::String Sx240Panel::runGeometrySelfTest() {
 
     bool lowButton = false;
     bool cellHitButton = false;
+    bool unisonOverlap = unisonRect_.intersects(vfdRect_)
+                      || unisonRect_.intersects(wheelRect_)
+                      || unisonRect_.intersects(sxLogoRect_)
+                      || unisonRect_.getBottom() > 212.5f;
+    for (const auto& cell : paramCellRects_) {
+        if (unisonRect_.intersects(cell.expanded(2.0f))) unisonOverlap = true;
+    }
     for (const auto& b : hwButtons_) {
         if (b.rect.getBottom() > namingStripRect_.getY() - 18.0f) lowButton = true;
+        if (unisonRect_.intersects(b.rect.expanded(2.0f))) unisonOverlap = true;
         for (const auto& cell : paramCellRects_) {
             if (b.rect.intersects(cell)) cellHitButton = true;
         }
     }
     bad(!lowButton, "a hardware button falls into the naming strip");
     bad(!cellHitButton, "a parameter cell overlaps a button");
+    bad(!unisonOverlap, "unison strip overlaps another control or rule");
 
     const float uy = utilStripY();
     bool utilOut = false;

@@ -10,7 +10,7 @@
 
 namespace sx240ui {
 
-// 1984 Kawai SX-240 front panel measured from the instrument: wood cheeks, upper-right
+// 1984 SX-240 front panel measured from the instrument: wood cheeks, upper-right
 // parameter matrix, and the performance controls that are actually on the face.
 // Every LED and every 16-segment display character reflects the live Master 8031 ports.
 class Sx240Panel : public juce::Component, private juce::Timer {
@@ -27,7 +27,10 @@ public:
     std::function<void()> onToggleParamOverlay;
 
     void setQwertyEnabled(bool) noexcept { setWantsKeyboardFocus(false); }
-    void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
+    void setScrollWheelEnabled(bool enabled) noexcept {
+        scrollWheelEnabled_ = enabled;
+        unisonStrip_.setScrollWheelEnabled(enabled);
+    }
     void setKeyboardVisible(bool visible);
     // Empty when the face, hit targets, and the volume / key / mod paths check out.
     juce::String runGeometrySelfTest();
@@ -77,10 +80,11 @@ private:
     void buildGeometry();
     void buildSurfaceCache();
     void placeUtilityStrip();
+    void layoutUnisonStrip();
     float utilStripY() const;
 
     void paintRearLegend(juce::Graphics& g);
-    void paintKawaiLogo(juce::Graphics& g, juce::Rectangle<float> r);
+    void paintBrandLogo(juce::Graphics& g, juce::Rectangle<float> r);
     void paintSx240Logo(juce::Graphics& g, juce::Rectangle<float> r);
     void paintFaderSection(juce::Graphics& g);
     void paintFaderCap(juce::Graphics& g, juce::Rectangle<float> track, float norm01, bool dragging);
@@ -124,8 +128,9 @@ private:
     bool prevHadAudio_ = false;
 
     juce::Rectangle<float> vfdRect_;
-    juce::Rectangle<float> kawaiLogoRect_;
+    juce::Rectangle<float> brandLogoRect_;
     juce::Rectangle<float> sxLogoRect_;
+    juce::Rectangle<float> unisonRect_;
     juce::Rectangle<float> wheelRect_;
     juce::Rectangle<float> volSliderRect_;
     juce::Rectangle<float> lowerSliderRect_;
@@ -168,6 +173,7 @@ private:
 
     int mouseKeyDown_ = -1;
 
+    suite::AnalogUnisonStrip unisonStrip_;
     std::unique_ptr<juce::FileChooser> fileChooser_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Sx240Panel)
