@@ -8,7 +8,7 @@
 
 namespace sx240 {
 
-// Circuit-level replication of the Kawai SX-240 ST-17 Triple-Phase Analog Ensemble Board:
+// Circuit-level replication of the SX-240 ST-17 Triple-Phase Analog Ensemble Board:
 //   - Signetics NE571 Dual Compander (feedback 2:1 compressor + 3 independent per-line
 //     feedforward 1:2 expanders) with 33 ms RC rectifier averaging (R_int = 10k, C_rect = 3.3uF)
 //     and Pin 5 DC-bias idle floor.

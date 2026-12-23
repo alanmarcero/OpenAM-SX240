@@ -8,7 +8,7 @@
 
 namespace sx240ui {
 
-// Authentic 1984 Kawai SX-240 8-character 16-segment crimson-red LED IDENTIFIER display.
+// Authentic 1984 SX-240 8-character 16-segment crimson-red LED IDENTIFIER display.
 // Draws every segment bit directly from the Master 8031 hardware output latches:
 //   vfdHi[col] (0x2700+col): bit0=a2, bit1=a1, bit2=k, bit3=j, bit4=b, bit5=h, bit6=g2, bit7=f
 //   vfdLo[col] (0x2600+col): bit0=d2, bit1=m, bit2=d1, bit3=l, bit4=n, bit5=c, bit6=e, bit7=g1

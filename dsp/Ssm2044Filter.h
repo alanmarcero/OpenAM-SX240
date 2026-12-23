@@ -345,7 +345,7 @@ private:
 };
 
 // Circuit-level model of the ROHM BA6110 OTA (with internal linearizing diodes on Pin 5)
-// used in the Kawai SX-240 Bus VCA I35.
+// used in the SX-240 Bus VCA I35.
 // Pin 5 linearizing diodes cancel the 3rd-order differential-pair nonlinearity (Taylor: x - c*x^5),
 // staying ultra-linear at nominal levels and transitioning monotonically into smooth analog overload.
 struct Ba6110Ota {

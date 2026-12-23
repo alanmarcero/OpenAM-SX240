@@ -70,7 +70,7 @@ static void renderAudioMs(Sx240Board& board, AnalogEngine& analog, int ms, doubl
 }
 
 int main() {
-    std::printf("=== Kawai SX-240 Hardware-Level Dual-8031 + Analog Verification ===\n");
+    std::printf("=== SX-240 Hardware-Level Dual-8031 + Analog Verification ===\n");
 
     Sx240Board board;
     AnalogEngine analog;
@@ -448,19 +448,19 @@ int main() {
         }
     }
 
-    // Verify Stock 1984 Kawai Master ROM (boot, patch switch + INH, note-on/audio, initDefaultNvram, C+E+G)
+    // Verify Stock 1984 Master ROM (boot, patch switch + INH, note-on/audio, initDefaultNvram, C+E+G)
     const bool hasStockRom = fileExists("roms/sx240mst_stock.bin");
     if (hasStockRom) {
         Sx240Board stockBoard;
         stockBoard.loadSysexFileToNvram("roms/factpres.syx");
         const bool stockOk = stockBoard.loadRomFiles("roms/sx240mst_stock.bin", "roms/sx240slv.bin");
-        check(stockOk, "Loaded Stock Kawai Master ROM (roms/sx240mst_stock.bin)");
+        check(stockOk, "Loaded Stock 1984 Master ROM (roms/sx240mst_stock.bin)");
         if (stockOk) {
             stockBoard.stepMicroseconds(400000);
             const std::string stockVfd = stockBoard.decodeVfdAscii();
             std::printf("    Stock ROM VFD after boot: '%s'\n", stockVfd.c_str());
             check(stockVfd.find("MOVIN") != std::string::npos || stockVfd.find("        ") == std::string::npos,
-                  "Stock Kawai Master ROM boots and drives 16-segment VFD display");
+                  "Stock 1984 Master ROM boots and drives 16-segment VFD display");
 
             const uint32_t stockInh0 = stockBoard.getVoiceBoardState().inhStrobeCount;
             stockBoard.pressPanelButtonBriefly(4, 6, 40); // A-2 (*STRING*)
@@ -468,7 +468,7 @@ int main() {
             const std::string stockA2 = stockBoard.decodeVfdAscii();
             const uint32_t stockInh1 = stockBoard.getVoiceBoardState().inhStrobeCount;
             check(stockA2.find("STRING") != std::string::npos && stockInh1 > stockInh0,
-                  "Stock Kawai Master ROM switches to A-2 (*STRING*) and pulses INH mute strobe");
+                  "Stock 1984 Master ROM switches to A-2 (*STRING*) and pulses INH mute strobe");
 
             stockBoard.pressPanelButtonBriefly(4, 7, 40); // A-1 (*MOVIN*)
             stockBoard.stepMicroseconds(150000);
@@ -486,14 +486,14 @@ int main() {
             std::printf("    Stock ROM audio (A4): gated=%d rmsL=%.4f rmsR=%.4f peak=%.4f released=%d\n",
                         stockGated ? 1 : 0, sL, sR, sPk, stockReleased ? 1 : 0);
             check(stockGated && sL > 0.01 && sR > 0.01 && sPk < 1.15 && stockReleased,
-                  "Stock Kawai Master ROM gates MIDI note-on, renders audio, and releases cleanly");
+                  "Stock 1984 Master ROM gates MIDI note-on, renders audio, and releases cleanly");
 
             Sx240Board stockInit;
             stockInit.loadRomFiles("roms/sx240mst_stock.bin", "roms/sx240slv.bin");
             stockInit.stepMicroseconds(200000);
             const std::string stockInitVfd = stockInit.decodeVfdAscii();
             check(stockInitVfd.find("INIT") != std::string::npos && stockInitVfd.find("BASIC240") == std::string::npos,
-                  "Stock Kawai Master ROM accepts initDefaultNvram() checksum (displays INIT, not BASIC240)");
+                  "Stock 1984 Master ROM accepts initDefaultNvram() checksum (displays INIT, not BASIC240)");
 
             // Hold C2 + E2 + G2 (keys 0, 4, 7 -> 0x2108 == 0x91) across boot to enter factory C+E+G test mode
             stockInit.setKeyState(0, true);
@@ -510,7 +510,7 @@ int main() {
             const std::string cegVfd = stockInit.decodeVfdAscii();
             std::printf("    Stock ROM C+E+G test mode VFD: '%s'\n", cegVfd.c_str());
             check(cegVfd.find("D/A") != std::string::npos,
-                  "Stock Kawai Master ROM enters C+E+G factory calibration mode (D/A 0V)");
+                  "Stock 1984 Master ROM enters C+E+G factory calibration mode (D/A 0V)");
         }
     }
     if (!hasStockRom) {

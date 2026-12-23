@@ -84,7 +84,7 @@ void Sx240Board::initDefaultNvram() {
     // in case no factpres.syx is loaded yet.
     for (int p = 0; p < 48; ++p) {
         uint8_t* slot = &nvram_[0x0100 + p * 70];
-        // Name (stored right-to-left in bytes 0..7): "INIT    " (0x40 = Kawai VFD space)
+        // Name (stored right-to-left in bytes 0..7): "INIT    " (0x40 = SX-240 VFD space)
         slot[0] = 0x40; slot[1] = 0x40; slot[2] = 0x40; slot[3] = 0x40;
         slot[4] = 0x1D; // T
         slot[5] = 0x12; // I
@@ -371,7 +371,7 @@ int Sx240Board::loadSysexToNvram(const uint8_t* data, size_t size) {
         if (end >= size) break;
 
         size_t len = end - i + 1;
-        // Kawai SX-240 Tauntek SysEx header: F0 40 7E <type> <index> <nibbles...> F7
+        // SX-240 Tauntek SysEx header: F0 40 7E <type> <index> <nibbles...> F7
         if (len >= 7 && data[i + 1] == 0x40 && data[i + 2] == 0x7E) {
             uint8_t type = data[i + 3];
             uint8_t idx = data[i + 4];

@@ -6,7 +6,7 @@
 namespace sx240 {
 
 // Intel 8253 Programmable Interval Timer (3 independent 16-bit counters per chip).
-// The Kawai SX-240 uses ten 8253 chips (30 counters total) mapped at Slave XRAM 0x1000..0x1027:
+// The SX-240 uses ten 8253 chips (30 counters total) mapped at Slave XRAM 0x1000..0x1027:
 //   - 0x1000: Upper DCO master clock prescaler (/2 = 4', /4 = 8', /8 = 16')
 //   - 0x1001: Lower DCO master clock prescaler (/2 = 4', /4 = 8', /8 = 16')
 //   - 0x1002,05,08,0A,0D,10,12,15: Voices 0..7 DCO1 sawtooth core (Mode 2 rate generator)

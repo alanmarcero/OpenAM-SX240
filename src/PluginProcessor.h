@@ -3,6 +3,7 @@
 #include "dsp/AnalogEngine.h"
 #include "emu/Sx240Board.h"
 #include "suite/AbSlots.h"
+#include "suite/AnalogUnisonStrip.h"
 #include "suite/ExtendedSettings.h"
 #include "suite/ExtendedSettingsDialog.h"
 #include "suite/LastSessionState.h"
@@ -355,6 +356,8 @@ private:
 
     juce::AudioProcessorValueTreeState apvts_;
     MidiCcMapping midiCc_;
+    suite::AnalogUnisonEnsemble unisonEnsemble_;
+    suite::AnalogUnisonParamRefs unisonRefs_;
     suite::SafetyLimiter safetyLimiter_;
     std::array<float, suite::SafetyLimiter::kRingSize> upperDelayRing_{};
     std::array<float, suite::SafetyLimiter::kRingSize> lowerDelayRing_{};

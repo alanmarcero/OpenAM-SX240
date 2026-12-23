@@ -1,5 +1,5 @@
 // Headless host verification + high-resolution PNG screenshot renderer for OpenAM-SX240.
-// When ROMs are present, boots the real Kawai SX-240 Dual-8031 firmware and plays a C-maj9 chord on
+// When ROMs are present, boots the real SX-240 Dual-8031 firmware and plays a C-maj9 chord on
 // *STRING* (Bank A-2). When proprietary ROMs are absent (e.g. clean CI/BYOR checkout), populates an
 // exact hardware-bit preview snapshot so the real JUCE UI renders crisply for visual verification.
 #include "PluginEditor.h"
@@ -150,7 +150,7 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             else if (msg.isController() && msg.getControllerNumber() == 74 && msg.getControllerValue() == 63) ++ccCount;
         }
         check(syxCount == 1 && rtCount == 1 && ccCount == 1,
-              "Phase 0: MidiOutFramer frames split Kawai SysEx + clock + CC cleanly");
+              "Phase 0: MidiOutFramer frames split SX-240 SysEx + clock + CC cleanly");
     }
 
     // 4. Phase 0-1: Clean v3 XML state + Undo/Redo + A/B + MIDI CC + Lock + ExtendedSettings round-trip
@@ -213,7 +213,7 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         const auto syxFile = tmpDir.getChildFile("sx240.syx");
         const auto zipFile = tmpDir.getChildFile("sx240.zip");
         check(proc.savePatchesSysexFile(syxFile) && syxFile.getSize() > 1000,
-              "Phase 1: savePatchesSysexFile exports full 48-patch Kawai SysEx bank");
+              "Phase 1: savePatchesSysexFile exports full 48-patch SX-240 SysEx bank");
         check(proc.exportPatchPackZip(zipFile) && zipFile.existsAsFile() && zipFile.getSize() > 64,
               "Phase 1: exportPatchPackZip writes valid .zip archive");
         proc.patchManager().setDatabaseFile(tmpDir.getChildFile("patch-db.json"));
@@ -255,18 +255,18 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         }
         if (discoveredFactSyx.existsAsFile()) {
             const size_t expectedSyx = size_t(sx240::Sx240Board::kNumPatches) * sx240::Sx240Board::kPatchFrameBytes;
-            const bool hasKawaiFactory = banks.size() >= 4
-                && banks[2].id == "factory_kawai"
-                && banks[2].name == "Kawai Factory (" + discoveredFactSyx.getFileName() + ")"
+            const bool hasSx240Factory = banks.size() >= 4
+                && banks[2].id == "factory_sx240"
+                && banks[2].name == "SX-240 Factory (" + discoveredFactSyx.getFileName() + ")"
                 && banks[2].kind == suite::BankKind::Factory
                 && banks[2].readOnly
                 && (size_t(discoveredFactSyx.getSize()) < expectedSyx || banks[2].patches.size() == 48);
-            check(hasKawaiFactory,
-                  "Phase 1: PatchBankManager exposes discovered factpres.syx/patches1.syx as read-only factory_kawai");
-            if (hasKawaiFactory) {
-                check(!proc.renameUserPatchBank("factory_kawai", "Renamed")
-                      && !proc.deleteUserPatchBank("factory_kawai"),
-                      "Phase 1: Discovered factory_kawai bank cannot be renamed or deleted");
+            check(hasSx240Factory,
+                  "Phase 1: PatchBankManager exposes discovered factpres.syx/patches1.syx as read-only factory_sx240");
+            if (hasSx240Factory) {
+                check(!proc.renameUserPatchBank("factory_sx240", "Renamed")
+                      && !proc.deleteUserPatchBank("factory_sx240"),
+                      "Phase 1: Discovered factory_sx240 bank cannot be renamed or deleted");
             }
         }
 
@@ -294,10 +294,10 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
 
             const auto& postBanks = proc.patchManager().banks();
             if (discoveredFactSyx.existsAsFile() && postBanks.size() >= 4
-                && postBanks[2].id == "factory_kawai" && !postBanks[2].patches.empty()) {
+                && postBanks[2].id == "factory_sx240" && !postBanks[2].patches.empty()) {
                 const auto factPatch = postBanks[2].patches[0];
                 check(proc.loadPatchRecord(factPatch),
-                      "Phase 1: Loading a discovered factory_kawai patch succeeds");
+                      "Phase 1: Loading a discovered factory_sx240 patch succeeds");
                 const auto afterFact = proc.getAllPatchNames();
                 bool factOthersIntact = true;
                 for (int i = 0; i < 48; ++i) {
@@ -306,7 +306,7 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
                 check(juce::String(afterFact[size_t(activeSlot)]).trim()
                           == factPatch.name.fromFirstOccurrenceOf(" ", false, false)
                       && factOthersIntact,
-                      "Phase 1: Loading a factory_kawai patch updates only the active NVRAM slot");
+                      "Phase 1: Loading a factory_sx240 patch updates only the active NVRAM slot");
             }
         }
 
@@ -702,6 +702,46 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             for (int i = 0; i < 300; ++i) p->uiSetPitchBendLever(0.0f);
             p->uiSetKey(24, false);
             expectSilentAfter(*p, 512, "Stuck notes: on-screen key-up after a full UI queue");
+        }
+    }
+
+    // 8. Analog Unison APVTS defaults, legacy state recall, and finite stereo DSP
+    {
+        auto uProc = std::make_unique<OpenAmSx240Processor>();
+        uProc->setPlayConfigDetails(0, 2, 48000.0, 256);
+        uProc->prepareToPlay(48000.0, 256);
+        check(uProc->apvts().getRawParameterValue(suite::kParamUnisonOn)->load() < 0.5f
+              && juce::roundToInt(uProc->apvts().getRawParameterValue(suite::kParamUnisonModel)->load()) == 1
+              && juce::roundToInt(uProc->apvts().getRawParameterValue(suite::kParamUnisonVoices)->load()) == 4,
+              "Analog Unison: default state is Off, Analog 60%, 4 voices");
+
+        if (auto* p = uProc->apvts().getParameter(suite::kParamUnisonOn)) p->setValueNotifyingHost(1.0f);
+        if (auto* p = uProc->apvts().getParameter(suite::kParamUnisonVoices)) p->setValueNotifyingHost(p->convertTo0to1(8.0f));
+        juce::AudioBuffer<float> uBuf(2, 256);
+        juce::MidiBuffer uMidi;
+        uMidi.addEvent(juce::MidiMessage::noteOn(1, 60, uint8_t(100)), 0);
+        uProc->processBlock(uBuf, uMidi);
+        bool uFinite = true;
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 256; ++i)
+                if (!std::isfinite(uBuf.getSample(c, i))) uFinite = false;
+        check(uFinite, "Analog Unison: 8-voice processing produces finite stereo audio");
+
+        juce::MemoryBlock legacyBlob;
+        uProc->getStateInformation(legacyBlob);
+        if (auto lXml = juce::AudioProcessor::getXmlFromBinary(legacyBlob.getData(), int(legacyBlob.getSize()))) {
+            if (auto* pXml = lXml->getChildByName(uProc->apvts().state.getType())) {
+                for (int i = pXml->getNumChildElements() - 1; i >= 0; --i) {
+                    if (pXml->getChildElement(i)->getStringAttribute("id").startsWith("openam_unison_"))
+                        pXml->removeChildElement(pXml->getChildElement(i), true);
+                }
+            }
+            juce::MemoryBlock stripped;
+            juce::AudioProcessor::copyXmlToBinary(*lXml, stripped);
+            uProc->setStateInformation(stripped.getData(), int(stripped.getSize()));
+            check(uProc->apvts().getRawParameterValue(suite::kParamUnisonOn)->load() < 0.5f
+                  && juce::roundToInt(uProc->apvts().getRawParameterValue(suite::kParamUnisonModel)->load()) == 1,
+                  "Analog Unison: legacy state without openam_unison_* recalls cleanly as Off / Analog 60%");
         }
     }
 

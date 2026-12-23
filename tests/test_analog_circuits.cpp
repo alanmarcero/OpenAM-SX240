@@ -114,7 +114,7 @@ static double sampleSkewness(const std::vector<double>& x) {
 }
 
 int main() {
-    std::printf("=== Kawai SX-240 Circuit-Level Analog DSP Verification ===\n");
+    std::printf("=== SX-240 Circuit-Level Analog DSP Verification ===\n");
 
     // -------------------------------------------------------------------------
     // 1. SSM2044 (US Patent 4,404,529) Self-Oscillation, Tracking, Slope & THD

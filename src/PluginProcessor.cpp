@@ -71,7 +71,17 @@ constexpr uint32_t kStateVersionV1 = 1u;
 constexpr uint32_t kStateVersionV2 = 2u;
 constexpr const char* kBundledBankId = "factory_alan_m_bank_a";
 constexpr const char* kBundledBankName = "Alan M Bank A";
-constexpr const char* kFactoryKawaiBankId = "factory_kawai";
+constexpr const char* kFactorySx240BankId = "factory_sx240";
+
+constexpr const char* kUnisonParamIds[] = {
+    suite::kParamUnisonOn,
+    suite::kParamUnisonModel,
+    suite::kParamUnisonVoices,
+    suite::kParamUnisonDetune,
+    suite::kParamUnisonSpread,
+    suite::kParamUnisonBody,
+    suite::kParamUnisonVintage
+};
 
 struct ByteSpan {
     const uint8_t* data = nullptr;
@@ -207,6 +217,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmSx240Processor::create
     layout.add(std::move(vcfGrp));
     layout.add(std::move(vcaGrp));
     layout.add(std::move(modGrp));
+    layout.add(suite::createAnalogUnisonParamGroup());
     return layout;
 }
 
@@ -225,6 +236,8 @@ OpenAmSx240Processor::OpenAmSx240Processor()
     activeMappedNote_.fill(-1);
     extSettings_.loadDefaults("OpenAM-SX240");
     rtSettingsBuf_.publish(extSettings_.rt);
+    unisonRefs_.bind(apvts_);
+    unisonEnsemble_.prepare(48000.0);
     safetyLimiter_.prepare(48000.0);
     safetyLimiter_.setMode(suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode));
     analog_.setVintageDrift(extSettings_.rt.vintageDrift);
@@ -241,6 +254,9 @@ OpenAmSx240Processor::OpenAmSx240Processor()
         apvts_.addParameterListener(kCcParams[i].id, this);
         ccRtEntries_[2 + i] = midiCc_.findEntry(kCcParams[i].id);
         lastRtParams_[2 + i] = apvts_.getRawParameterValue(kCcParams[i].id)->load();
+    }
+    for (const char* uid : kUnisonParamIds) {
+        apvts_.addParameterListener(uid, this);
     }
 
     board_.setMidiOutCallback([this](uint8_t byte) {
@@ -270,6 +286,9 @@ OpenAmSx240Processor::~OpenAmSx240Processor() {
     apvts_.removeParameterListener("lower_vol", this);
     for (const auto& p : kCcParams) {
         apvts_.removeParameterListener(p.id, this);
+    }
+    for (const char* uid : kUnisonParamIds) {
+        apvts_.removeParameterListener(uid, this);
     }
 }
 
@@ -382,7 +401,7 @@ void OpenAmSx240Processor::autoDiscoverRomsAndPresets() {
 
     auto mstFile = findFirst({ "sx240mst.bin", "SX240MST.BIN" });
     auto slvFile = findFirst({ "sx240slv.bin", "SX240SLV.BIN" });
-    auto stockFile = findFirst({ "sx240mst_stock.bin", "Kawai SX-240 ROM Firmware Binary.bin" });
+    auto stockFile = findFirst({ "sx240mst_stock.bin", "SX240MST_STOCK.BIN" });
 
     if (mstFile.existsAsFile()
         && sx240::Sx240Board::readEpromFile(mstFile.getFullPathName().toStdString(), 16384, tauntekMasterRom_)) {
@@ -591,6 +610,7 @@ void OpenAmSx240Processor::performAllNotesOffLocked(bool silenceAudio, bool rest
     }
     if (silenceAudio) {
         analog_.reset();
+        unisonEnsemble_.reset();
         safetyLimiter_.reset();
         resetAuxDelayLocked();
     }
@@ -954,6 +974,7 @@ void OpenAmSx240Processor::prepareToPlay(double sampleRate, int /*samplesPerBloc
         usAccum_ = 0.0;
         lastPpq_ = -1.0;
         midiOutFramer_.reset();
+        unisonEnsemble_.prepare(sampleRate_);
         safetyLimiter_.prepare(sampleRate_);
         resetAuxDelayLocked();
         const auto limMode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
@@ -982,7 +1003,10 @@ void OpenAmSx240Processor::resetAuxDelayLocked() noexcept {
     auxDelayWasLookahead_ = false;
 }
 
-void OpenAmSx240Processor::releaseResources() {}
+void OpenAmSx240Processor::releaseResources() {
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    unisonEnsemble_.reset();
+}
 
 void OpenAmSx240Processor::reset() {
     std::lock_guard<std::mutex> lock(boardMutex_);
@@ -1175,6 +1199,20 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         ++midiIt;
     }
 
+    const auto unisonParams = unisonRefs_.read();
+    if (isStereoMain) {
+        unisonEnsemble_.process(outL, outR, numSamples, unisonParams);
+    } else {
+        float monoR[64];
+        for (int pos = 0; pos < numSamples; pos += 64) {
+            const int chunk = std::min(64, numSamples - pos);
+            std::copy_n(outL + pos, chunk, monoR);
+            unisonEnsemble_.process(outL + pos, monoR, chunk, unisonParams);
+            for (int k = 0; k < chunk; ++k)
+                outL[pos + k] = 0.5f * (outL[pos + k] + monoR[k]);
+        }
+    }
+
     // Run SafetyLimiter (master volume dB + limiter), metronome, and WAV tap on BOTH stereo and mono tracks!
     safetyLimiter_.process(outL, isStereoMain ? outR : outL, numSamples);
     auto& bridge = suite::StandaloneAudioBridge::instance();
@@ -1325,10 +1363,14 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
                 restoringState_.store(true, std::memory_order_release);
                 if (auto paramsTree = root.getChildWithName(apvts_.state.getType()); paramsTree.isValid()) {
                     apvts_.replaceState(paramsTree.createCopy());
+                    const auto paramsXml = paramsTree.createXml();
+                    suite::resetMissingUnisonParams(apvts_, paramsXml.get());
                     if (prevLock && hasPrevMasterVol) {
                         if (auto* p = apvts_.getParameter("master_vol"))
                             p->setValueNotifyingHost(prevMasterVolNorm);
                     }
+                } else {
+                    suite::resetMissingUnisonParams(apvts_, nullptr);
                 }
                 restoringState_.store(false, std::memory_order_release);
 
@@ -1387,6 +1429,7 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
                 if (nvBytes.size() == 8192) board_.setNvram(nvBytes.data(), nvBytes.size());
                 board_.setMemoryProtectRelease(memRel);
                 analog_.reset();
+                unisonEnsemble_.reset();
                 refreshLastRtParamsLocked();
                 hostClockSync_ = clkSync;
 
@@ -1452,16 +1495,22 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
             }
         }
         restoringState_.store(true, std::memory_order_release);
+        bool restoredApvtsXml = false;
         if (apvtsXmlStr.isNotEmpty()) {
             if (auto xml = juce::XmlDocument::parse(apvtsXmlStr)) {
                 if (xml->hasTagName(apvts_.state.getType())) {
                     apvts_.replaceState(juce::ValueTree::fromXml(*xml));
+                    suite::resetMissingUnisonParams(apvts_, xml.get());
+                    restoredApvtsXml = true;
                     if (prevLock && hasPrevMasterVol) {
                         if (auto* p = apvts_.getParameter("master_vol"))
                             p->setValueNotifyingHost(prevMasterVolNorm);
                     }
                 }
             }
+        }
+        if (!restoredApvtsXml) {
+            suite::resetMissingUnisonParams(apvts_, nullptr);
         }
         restoringState_.store(false, std::memory_order_release);
 
@@ -1475,6 +1524,7 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
         board_.setNvram(nv.data(), nv.size());
         board_.setMemoryProtectRelease(memRel);
         analog_.reset();
+        unisonEnsemble_.reset();
         refreshLastRtParamsLocked();
         if (!prevLock && apvtsXmlStr.isEmpty()) {
             analog_.setMasterVolume(vol);
@@ -1865,8 +1915,8 @@ void OpenAmSx240Processor::rebuildPatchManagerBanks() {
         factName = factorySyxName_;
     }
     if (!factBytes.empty()) {
-        banks.push_back(buildSysexBank(kFactoryKawaiBankId,
-                                       "Kawai Factory (" + juce::String(factName) + ")",
+        banks.push_back(buildSysexBank(kFactorySx240BankId,
+                                       "SX-240 Factory (" + juce::String(factName) + ")",
                                        { factBytes.data(), factBytes.size() },
                                        int(banks.size())));
     }
@@ -1959,7 +2009,7 @@ bool OpenAmSx240Processor::loadSinglePatchFromSysexBank(const uint8_t* data, siz
 }
 
 bool OpenAmSx240Processor::loadPatchRecord(const suite::PatchRecord& rec) {
-    if (rec.bankId == kBundledBankId || rec.bankId == kFactoryKawaiBankId) {
+    if (rec.bankId == kBundledBankId || rec.bankId == kFactorySx240BankId) {
         bool loaded = false;
         if (rec.bankId == kBundledBankId) {
             const auto bytes = bundledBankABytes();
@@ -2041,6 +2091,7 @@ void OpenAmSx240Processor::applyPatchStateBlock(const juce::MemoryBlock& mb, boo
     if (auto* px = root->getChildByName(apvts_.state.getType())) {
         restoringState_.store(true, std::memory_order_release);
         apvts_.replaceState(juce::ValueTree::fromXml(*px));
+        suite::resetMissingUnisonParams(apvts_, px);
         for (const auto& [id, normVal] : lockedVals) {
             if (auto* p = apvts_.getParameter(id)) {
                 p->setValueNotifyingHost(normVal);
@@ -2136,7 +2187,7 @@ void OpenAmSx240Processor::mutateCurrentPatch(float amount01) {
     suite::PatchBankManager::mutateApvtsParameters(
         apvts_, amount01,
         [this](const juce::String& id) { return midiCc_.isLocked(id); },
-        [](const juce::String& id) { return id == "master_vol" || id == "lower_vol"; },
+        [](const juce::String& id) { return id == "master_vol" || id == "lower_vol" || id.startsWith("openam_unison_"); },
         static_cast<uint32_t>(juce::Time::getMillisecondCounter()));
     pushUndoSnapshot("Mutate");
     lastSession_.markDirty();
