@@ -30,7 +30,7 @@ jobs:
         include:
           - os: windows-latest
             name: Windows-x64
-          - os: macos-15
+          - os: macos-15-intel
             name: macOS-Universal
           - os: ubuntu-22.04
             name: Linux-x64
