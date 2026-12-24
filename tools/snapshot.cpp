@@ -589,6 +589,22 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             if (midiItem != 0) strip->applyAnalogModeMenuResult(midiItem);
             check(midiItem != 0 && visibleMenu() != nullptr, "ANALOG quick menu opens the Lock / MIDI CC menu");
             juce::PopupMenu::dismissAllActiveMenus();
+
+            // A stretched logical-size frame only doubles its pixels at 2x, so every 2x2 block is flat.
+            juce::Image img(juce::Image::ARGB, panel.getWidth() * 2, panel.getHeight() * 2, true);
+            {
+                juce::Graphics g(img);
+                g.addTransform(juce::AffineTransform::scale(2.0f));
+                panel.paintEntireComponent(g, false);
+            }
+            int blocks = 0, flat = 0;
+            for (int y = 0; y + 1 < img.getHeight(); y += 2)
+                for (int x = 0; x + 1 < img.getWidth(); x += 2, ++blocks) {
+                    const auto c = img.getPixelAt(x, y);
+                    if (img.getPixelAt(x + 1, y) == c && img.getPixelAt(x, y + 1) == c && img.getPixelAt(x + 1, y + 1) == c) ++flat;
+                }
+            std::printf("  2x paint: %d of %d 2x2 blocks flat\n", flat, blocks);
+            check(flat < blocks * 9 / 10, "Panel paints at 2x device pixels instead of doubling a 1x frame");
         }
     }
 
