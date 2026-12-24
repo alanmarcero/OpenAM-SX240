@@ -437,15 +437,33 @@ private:
     bool showPostFx_ = true;
     bool showKbToggle_ = true;
 
-    juce::TextButton prevBtn_{"<"}, patchBtn_{"Init  v"}, nextBtn_{">"};
-    juce::TextButton undoBtn_{"<-"}, redoBtn_{"->"};
-    juce::TextButton abABtn_{"A"}, abBBtn_{"B"}, abCopyBtn_{"A>B"};
-    juce::TextButton panicBtn_{"PANIC"};
-    juce::Slider volSlider_;
-    juce::TextButton limBtn_{"SOFT"}, lockVolBtn_{"LCK"};
+    // Right-click and Alt-click open parameter menus in the suite, so these controls ignore them.
+    template <typename Control>
+    struct NoMenuClick final : Control
+    {
+        using Control::Control;
+        static bool isMenuClick(const juce::MouseEvent &e) { return e.mods.isPopupMenu() || e.mods.isAltDown(); }
+        // Decide at mouseDown so a mid-drag modifier change cannot leave the control pressed.
+        void mouseDown(const juce::MouseEvent &e) override
+        {
+            menuGesture_ = isMenuClick(e);
+            if (!menuGesture_) Control::mouseDown(e);
+        }
+        void mouseDrag(const juce::MouseEvent &e) override { if (!menuGesture_) Control::mouseDrag(e); }
+        void mouseUp(const juce::MouseEvent &e) override { if (!menuGesture_) Control::mouseUp(e); }
+        void mouseDoubleClick(const juce::MouseEvent &e) override { if (!isMenuClick(e)) Control::mouseDoubleClick(e); }
+        bool menuGesture_ = false;
+    };
+
+    NoMenuClick<juce::TextButton> prevBtn_{"<"}, patchBtn_{"Init  v"}, nextBtn_{">"};
+    NoMenuClick<juce::TextButton> undoBtn_{"<-"}, redoBtn_{"->"};
+    NoMenuClick<juce::TextButton> abABtn_{"A"}, abBBtn_{"B"}, abCopyBtn_{"A>B"};
+    NoMenuClick<juce::TextButton> panicBtn_{"PANIC"};
+    NoMenuClick<juce::Slider> volSlider_;
+    NoMenuClick<juce::TextButton> limBtn_{"SOFT"}, lockVolBtn_{"LCK"};
     WavDragButton wavBtn_{"WAV"};
     MidiDragButton midBtn_{"MID"};
-    juce::TextButton fxBtn_{"FX"}, kbBtn_{"KB"}, settingsBtn_{"Setup"};
+    NoMenuClick<juce::TextButton> fxBtn_{"FX"}, kbBtn_{"KB"}, settingsBtn_{"Setup"};
     juce::ComboBox zoomBox_;
 
     juce::Rectangle<int> meterBounds_;
