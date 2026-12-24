@@ -207,13 +207,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmSx240Processor::create
     auto modGrp = std::make_unique<juce::AudioProcessorParameterGroup>("mod", "Modulation & FX", "|");
 
     for (const auto& p : kCcParams) {
-        auto fmt = [maxV = p.maxVal](int v, int) -> juce::String {
+        // The display shows these as offsets from 49.
+        const bool offset = std::strncmp(p.id, "dco2_", 5) == 0;
+        auto fmt = [maxV = p.maxVal, offset](int v, int) -> juce::String {
             if (maxV == 1) return v != 0 ? "On" : "Off";
+            if (offset) return (v > 49 ? "+" : "") + juce::String(v - 49);
             return juce::String(v) + " / 99";
         };
+        auto attributes = juce::AudioParameterIntAttributes().withStringFromValueFunction(fmt);
+        if (offset)
+            attributes = attributes.withValueFromStringFunction([](const juce::String& t) { return t.removeCharacters("+").getIntValue() + 49; });
         auto param = std::make_unique<juce::AudioParameterInt>(
-            juce::ParameterID{ p.id, 1 }, p.name, 0, p.maxVal, p.defVal,
-            juce::AudioParameterIntAttributes().withStringFromValueFunction(fmt));
+            juce::ParameterID{ p.id, 1 }, p.name, 0, p.maxVal, p.defVal, attributes);
         if (std::strcmp(p.group, "osc") == 0) oscGrp->addChild(std::move(param));
         else if (std::strcmp(p.group, "vcf") == 0) vcfGrp->addChild(std::move(param));
         else if (std::strcmp(p.group, "vca") == 0) vcaGrp->addChild(std::move(param));
