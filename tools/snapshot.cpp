@@ -602,6 +602,22 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         }
     }
 
+    {
+        suite::SuiteToolbar bar(suite::SuiteToolbar::Callbacks{});
+        juce::TextButton* lim = nullptr;
+        for (auto* child : bar.getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*>(child); b != nullptr && b->getTitle() == "Safety Limiter") lim = b;
+        check(lim != nullptr, "Toolbar has a Safety Limiter button");
+        if (lim != nullptr) {
+            const auto lit = suite::ToolbarTheme{}.accent.withAlpha(0.85f);
+            bar.setMasterState(0.0f, 0, false);
+            const bool offUnlit = lim->findColour(juce::TextButton::buttonColourId) != lit;
+            lim->onClick();
+            check(offUnlit && lim->findColour(juce::TextButton::buttonColourId) == lit,
+                  "Toolbar: LIM is unlit after a state sets the limiter Off and lit after a click turns it on");
+        }
+    }
+
     // 7. Stuck notes: once every note is released and the release has ended, no voice may sound.
     // Events use absolute sample positions, so one list plays at every block size.
     {

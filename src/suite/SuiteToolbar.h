@@ -158,6 +158,7 @@ public:
         limBtn_.onClick = [this]() {
             limiterMode_ = (limiterMode_ + 1) % 4;
             updateLimiterLabel();
+            updateThemeColors();
             if (cb_.onLimiterModeChanged) cb_.onLimiterModeChanged(limiterMode_);
         };
         lockVolBtn_.onClick = [this]() {
@@ -212,6 +213,7 @@ public:
         if (limiterMode_ != limMode) {
             limiterMode_ = std::clamp(limMode, 0, 3);
             updateLimiterLabel();
+            updateThemeColors();
         }
         if (masterLocked_ != locked) {
             masterLocked_ = locked;
