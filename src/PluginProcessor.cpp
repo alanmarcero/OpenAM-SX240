@@ -1367,6 +1367,10 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
                 restoringState_.store(true, std::memory_order_release);
                 if (auto paramsTree = root.getChildWithName(apvts_.state.getType()); paramsTree.isValid()) {
                     apvts_.replaceState(paramsTree.createCopy());
+                    // replaceState skips a bool whose raw value (such as 0.6) rounds to the saved value.
+                    for (auto* p : getParameters())
+                        if (p->isBoolean())
+                            p->setValue(p->getValue() < 0.5f ? 0.0f : 1.0f);
                     const auto paramsXml = paramsTree.createXml();
                     suite::resetMissingUnisonParams(apvts_, paramsXml.get());
                     if (prevLock && hasPrevMasterVol) {

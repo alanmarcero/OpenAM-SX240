@@ -780,6 +780,11 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
 
         juce::MemoryBlock legacyBlob;
         uProc->getStateInformation(legacyBlob);
+        if (auto* p = uProc->apvts().getParameter(suite::kParamUnisonOn)) {
+            p->setValueNotifyingHost(0.6f);
+            uProc->setStateInformation(legacyBlob.getData(), int(legacyBlob.getSize()));
+            check(p->getValue() == 1.0f, "Analog Unison: state recall sets a raw 0.6 Unison switch back to 1");
+        }
         if (auto lXml = juce::AudioProcessor::getXmlFromBinary(legacyBlob.getData(), int(legacyBlob.getSize()))) {
             if (auto* pXml = lXml->getChildByName(uProc->apvts().state.getType())) {
                 for (int i = pXml->getNumChildElements() - 1; i >= 0; --i) {
