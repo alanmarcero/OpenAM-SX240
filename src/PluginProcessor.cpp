@@ -1049,6 +1049,8 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     const int numSamples = buffer.getNumSamples();
     const int totalBufCh = buffer.getNumChannels();
     if (numSamples <= 0 || totalBufCh <= 0) {
+        // A VST3 host can send MIDI in a zero-sample call.
+        deferMidiBuffer(midiMessages);
         midiMessages.clear();
         return;
     }

@@ -693,6 +693,13 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             midi.addEvent(juce::MidiMessage::noteOff(1, 64), 0);
             p.processBlockBypassed(buf, midi);
         }, false);
+        expectReleasedAfter("Stuck notes: note-offs in a zero-sample block", [](OpenAmSx240Processor& p) {
+            juce::AudioBuffer<float> buf(2, 0);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+            midi.addEvent(juce::MidiMessage::noteOff(1, 64), 0);
+            p.processBlock(buf, midi);
+        }, false);
 
         // UI commands queue up while the host does not call processBlock.
         {
