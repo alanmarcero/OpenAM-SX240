@@ -176,6 +176,13 @@ bool base64ToBytes(const juce::String& b64, std::vector<uint8_t>& out) {
     return true;
 }
 
+// replaceState skips a bool whose raw value (such as 0.6) rounds to the saved value.
+void snapBoolParameters(juce::AudioProcessor& processor) {
+    for (auto* p : processor.getParameters())
+        if (p->isBoolean())
+            p->setValue(p->getValue() < 0.5f ? 0.0f : 1.0f);
+}
+
 } // namespace
 
 juce::AudioProcessorValueTreeState::ParameterLayout OpenAmSx240Processor::createParameterLayout() {
@@ -1367,10 +1374,7 @@ void OpenAmSx240Processor::setStateInformation(const void* data, int sizeInBytes
                 restoringState_.store(true, std::memory_order_release);
                 if (auto paramsTree = root.getChildWithName(apvts_.state.getType()); paramsTree.isValid()) {
                     apvts_.replaceState(paramsTree.createCopy());
-                    // replaceState skips a bool whose raw value (such as 0.6) rounds to the saved value.
-                    for (auto* p : getParameters())
-                        if (p->isBoolean())
-                            p->setValue(p->getValue() < 0.5f ? 0.0f : 1.0f);
+                    snapBoolParameters(*this);
                     const auto paramsXml = paramsTree.createXml();
                     suite::resetMissingUnisonParams(apvts_, paramsXml.get());
                     if (prevLock && hasPrevMasterVol) {
@@ -2099,6 +2103,7 @@ void OpenAmSx240Processor::applyPatchStateBlock(const juce::MemoryBlock& mb, boo
     if (auto* px = root->getChildByName(apvts_.state.getType())) {
         restoringState_.store(true, std::memory_order_release);
         apvts_.replaceState(juce::ValueTree::fromXml(*px));
+        snapBoolParameters(*this);
         suite::resetMissingUnisonParams(apvts_, px);
         for (const auto& [id, normVal] : lockedVals) {
             if (auto* p = apvts_.getParameter(id)) {

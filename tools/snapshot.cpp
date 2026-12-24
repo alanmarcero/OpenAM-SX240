@@ -800,6 +800,10 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             p->setValueNotifyingHost(0.6f);
             uProc->setStateInformation(legacyBlob.getData(), int(legacyBlob.getSize()));
             check(p->getValue() == 1.0f, "Analog Unison: state recall sets a raw 0.6 Unison switch back to 1");
+            uProc->copyActiveAbSlot();
+            p->setValueNotifyingHost(0.6f);
+            uProc->selectAbSlot(1);
+            check(p->getValue() == 1.0f, "Analog Unison: A/B recall sets a raw 0.6 Unison switch back to 1");
         }
         if (auto lXml = juce::AudioProcessor::getXmlFromBinary(legacyBlob.getData(), int(legacyBlob.getSize()))) {
             if (auto* pXml = lXml->getChildByName(uProc->apvts().state.getType())) {
