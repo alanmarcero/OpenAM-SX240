@@ -105,6 +105,14 @@ bool isBlackKeyInOctave(int noteInOct) {
     return noteInOct == 1 || noteInOct == 3 || noteInOct == 6 || noteInOct == 8 || noteInOct == 10;
 }
 
+// In naming mode, key k enters character k.
+float keyCentreX(juce::Rectangle<float> kb, int key) {
+    int whites = 0;
+    for (int k = 0; k < key; ++k)
+        if (!isBlackKeyInOctave(k % 12)) ++whites;
+    return kb.getX() + kb.getWidth() / 36.0f * (float(whites) + (isBlackKeyInOctave(key % 12) ? 0.0f : 0.5f));
+}
+
 uint32_t hash2d(int x, int y) {
     uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u;
     h = (h ^ (h >> 13)) * 1274126177u;
@@ -1154,25 +1162,25 @@ void Sx240Panel::paintNamingStrip(juce::Graphics& g) {
         "N","O","P","Q","R","S","T","U","V","W","X","Y","Z",
         "[","]","\"","$","%","&","<",">","*","+","-",".","/","=","?"
     };
-    const float span = r.getWidth() - 210.0f;
-    const float pitch = span / 51.0f;
     g.setFont(juce::FontOptions(8.2f, juce::Font::bold));
     for (int k = 0; k < 51; ++k) {
-        const float cx = r.getX() + 6.0f + (float(k) + 0.5f) * pitch;
+        const float cx = keyCentreX(keyboardRect_, k);
         const bool letter = k >= 10 && k <= 35;
         g.setColour(letter ? juce::Colour(kColCyan) : juce::Colour(kColWhite));
         g.drawText(kChars[k], int(cx - 8.0f), int(r.getY()), 16, int(r.getHeight()), juce::Justification::centred, false);
     }
-    const auto cmd = [&](float x, float w, const char* text, juce::Colour bar) {
+    const auto cmd = [&](int firstKey, int lastKey, const char* text, juce::Colour bar) {
+        const float x = keyCentreX(keyboardRect_, firstKey) - 8.0f;
+        const float w = keyCentreX(keyboardRect_, lastKey) + 8.0f - x;
         g.setColour(juce::Colour(kColWhite));
         g.setFont(juce::FontOptions(7.2f, juce::Font::bold));
         g.drawText(text, int(x), int(r.getY()), int(w), 10, juce::Justification::centred, false);
         g.setColour(bar);
         g.fillRect(x + 6.0f, r.getBottom() - 2.4f, w - 12.0f, 2.0f);
     };
-    cmd(r.getRight() - 198.0f, 62.0f, "SPACE", juce::Colour(kColCyan));
-    cmd(r.getRight() - 132.0f, 62.0f, "CLEAR", juce::Colour(kColGold));
-    cmd(r.getRight() - 66.0f, 60.0f, "BACK", juce::Colour(kColWhite));
+    cmd(51, 53, "SPACE", juce::Colour(kColCyan));
+    cmd(54, 56, "CLEAR", juce::Colour(kColGold));
+    cmd(57, 60, "BACK", juce::Colour(kColWhite));
 }
 
 void Sx240Panel::paintKeyboard(juce::Graphics& g) {
@@ -1943,6 +1951,11 @@ juce::String Sx240Panel::runGeometrySelfTest() {
     for (size_t i = 0; i < hwButtons_.size(); ++i)
         names.addIfNotAlreadyThere(switchName(hwButtons_[i].label, hwButtons_[i].subLabel, int(i)));
     bad(names.size() == 42 + int(hwButtons_.size()), "two controls share a hover name");
+    bool legendOffKey = false;
+    for (int k = 0; k < 61; ++k)
+        if (hitTestKey({ keyCentreX(keyboardRect_, k), keyboardRect_.getY() + 20.0f }) != k) legendOffKey = true;
+    bad(!legendOffKey, "a naming legend is not over the key that enters it");
+
     const auto modPt = juce::Point<float>(modWheelRect_.getCentreX(), modWheelRect_.getY() + 3.0f);
     bad(hitTestUtilButton(modPt) < 0, "mod slider overlaps a utility button");
 
