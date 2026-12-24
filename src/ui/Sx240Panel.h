@@ -121,6 +121,7 @@ private:
 
     // Charcoal faceplate and walnut end cheeks. Bloom buffers are emissive pixels only.
     juce::Image surfaceCache_;
+    juce::Image surfaceScaled_;
     juce::Image frameImage_;
     juce::Image bloomSrc_;
     juce::Image bloomTmp_;
