@@ -1,5 +1,13 @@
 # OpenAM-SX240 changes
 
+## 0.3.4
+- The panel draws at the screen's pixel density. Labels stay sharp at the default 1280x650 size and at every display scale, where letters lost pixel columns or turned blocky before.
+- The patch-naming legend sits over the key that enters each character, and SPACE, CLEAR and BACK sit over their keys. A name typed from the legend no longer gets the wrong character, and the keys under SPACE no longer clear the name.
+- Patch names show the symbols that the naming keys enter ([ ] " $ % & < >) in the program list and the patch menu, where they showed as spaces before.
+- DCO2 Coarse and Fine show the offsets that the instrument's display shows (-49 to +50, 0 at the centre) in the host and in the parameter editor.
+- Hover names tell apart matrix cells and switches that share silk text, for example VCF LFO and VCA LFO, LOWER HOLD and UPPER HOLD, and the three cursor keys.
+- Right-click and Alt-click on a toolbar button or the master volume do nothing. Before, they ran the button, moved the volume to the pointer or reset it to 0 dB.
+
 ## 0.3.3
 - A note-off that the host sends in an empty (zero-sample) block now ends the note, and a note held back that way is dropped when the host bypasses the plugin instead of replaying as a stuck voice.
 - Report a 165 s tail, which covers the longest VCA release, so offline bounces keep the whole release.
