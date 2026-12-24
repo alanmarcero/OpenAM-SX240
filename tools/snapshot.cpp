@@ -174,6 +174,14 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
     check(juce::roundToInt(proc.apvts().getRawParameterValue("vcf_res")->load()) == 10,
           "A/B Compare restores Slot A VCF Resonance");
 
+    if (auto* coarse = proc.apvts().getParameter("dco2_coarse")) {
+        check(coarse->getText(coarse->convertTo0to1(49.0f), 8) == "0"
+                  && coarse->getText(coarse->convertTo0to1(50.0f), 8) == "+1"
+                  && coarse->getText(coarse->convertTo0to1(0.0f), 8) == "-49"
+                  && juce::roundToInt(coarse->convertFrom0to1(coarse->getValueForText("+3"))) == 52,
+              "DCO2 Coarse reads as the offset from 49 that the display shows");
+    }
+
     proc.midiCc().assignCc("vcf_cutoff", 74);
     proc.midiCc().setLocked("vcf_res", true);
     auto ext = proc.getExtendedSettings();
