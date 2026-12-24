@@ -74,7 +74,8 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 60.0; }
+    // VCA Release 99 to -60 dB: ln(1000) x 65536 x 0.3425 ms x 1.06 max drift = 164.4 s, plus under 0.05 s of delays.
+    double getTailLengthSeconds() const override { return 165.0; }
 
     int getNumPrograms() override { return 48; }
     int getCurrentProgram() override { return currentProgram_.load(std::memory_order_relaxed); }
