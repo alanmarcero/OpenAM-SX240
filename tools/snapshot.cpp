@@ -533,6 +533,11 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
                   == juce::File("~/Library/Application Support/OpenAM-SX240.settings"),
               "Regression: LastSessionState checks the settings file that the Standalone app writes");
 #endif
+        check(suite::LastSessionState::isPluginHelperProcessName("auvaltool")
+                  && suite::LastSessionState::isPluginHelperProcessName("pluginval")
+                  && suite::LastSessionState::isPluginHelperProcessName("vst3plugintesthost")
+                  && !suite::LastSessionState::isPluginHelperProcessName("reaper"),
+              "Regression: auval, pluginval and the VST3 test host do not write the last session");
     }
 
     {
