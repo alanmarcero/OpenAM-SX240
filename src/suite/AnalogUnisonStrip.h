@@ -200,6 +200,7 @@ public:
     }
 
     std::function<void(const juce::String &paramId, juce::Component &anchor, const juce::MouseEvent &e)> onParamContextMenu;
+    std::function<void(juce::Component &anchor)> onAnalogMidiMenu;
     std::function<void(const char *label)> onUndoCheckpoint;
     std::function<juce::Font(float heightPx, bool mono)> fontProvider;
 
@@ -274,6 +275,10 @@ public:
             vintMenu.addItem(300 + i, lbl, true, std::abs(curVint - kPcts[i]) <= 12);
         }
         menu.addSubMenu("Vintage (Drift & Trim)", vintMenu);
+        if (onAnalogMidiMenu) {
+            menu.addSeparator();
+            menu.addItem(400, "Lock / MIDI CC...");
+        }
     }
 
     void applyAnalogModeMenuResult(int result)
@@ -289,6 +294,8 @@ public:
         }
         if (result >= 300 && result < 305)
             setParamWithGesture(kParamUnisonVintage, kPcts[result - 300]);
+        if (result == 400 && onAnalogMidiMenu)
+            onAnalogMidiMenu(*this);
     }
 
     juce::Rectangle<float> unisonButtonBounds() const noexcept { return unisonBtnRect_; }
