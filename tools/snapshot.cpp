@@ -569,6 +569,18 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
                 std::printf("  Volume menu x=%d, slider x=%d\n", menuX, sliderX);
             check(std::abs(menuX - sliderX) <= 1, "Volume slider menu opens at the slider, not at the panel edge");
             juce::PopupMenu::dismissAllActiveMenus();
+
+            suite::AnalogUnisonStrip* strip = nullptr;
+            for (auto* child : panel.getChildren())
+                if (auto* s = dynamic_cast<suite::AnalogUnisonStrip*>(child)) strip = s;
+            juce::PopupMenu quick;
+            if (strip != nullptr) strip->buildAnalogModeMenu(quick);
+            int midiItem = 0;
+            for (juce::PopupMenu::MenuItemIterator it(quick); it.next();)
+                if (it.getItem().text == "Lock / MIDI CC...") midiItem = it.getItem().itemID;
+            if (midiItem != 0) strip->applyAnalogModeMenuResult(midiItem);
+            check(midiItem != 0 && visibleMenu() != nullptr, "ANALOG quick menu opens the Lock / MIDI CC menu");
+            juce::PopupMenu::dismissAllActiveMenus();
         }
     }
 

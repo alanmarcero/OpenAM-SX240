@@ -278,6 +278,9 @@ Sx240Panel::Sx240Panel(OpenAmSx240Processor& proc)
     unisonStrip_.onParamContextMenu = [this](const juce::String& pid, juce::Component& anchor, const juce::MouseEvent&) {
         proc_.midiCc().showMenu(pid, anchor);
     };
+    unisonStrip_.onAnalogMidiMenu = [this](juce::Component& anchor) {
+        proc_.midiCc().showMenu({ suite::kParamUnisonModel, suite::kParamUnisonBody, suite::kParamUnisonVintage }, anchor);
+    };
     unisonStrip_.onUndoCheckpoint = [this](const char* lbl) {
         proc_.pushUndoSnapshot(lbl);
         proc_.markSessionStateDirty();
