@@ -1044,7 +1044,8 @@ void Sx240Panel::paintParameterMatrix(juce::Graphics& g) {
     g.drawText("VCF EG", cell(12, 1).getUnion(cell(16, 1)).withY(cell(12, 1).getY() - 12.0f).withHeight(10.0f).toNearestInt(),
                juce::Justification::centred, false);
     g.setColour(cyan);
-    g.drawText("VCA EG", cell(17, 1).getUnion(cell(20, 1)).withY(cell(17, 1).getY() - 12.0f).withHeight(10.0f).toNearestInt(),
+    // Centre on cells 19 and 20 so the VCA frame line at the right edge of cell 18 does not cross the text.
+    g.drawText("VCA EG", cell(19, 1).getUnion(cell(20, 1)).withY(cell(19, 1).getY() - 12.0f).withHeight(10.0f).toNearestInt(),
                juce::Justification::centred, false);
 
     drawSignalArrow(g, (cell(10, 0).getRight() + cell(11, 0).getX()) * 0.5f, cell(10, 0).getCentreY(), 4.2f, white);
