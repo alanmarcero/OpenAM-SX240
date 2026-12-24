@@ -528,6 +528,11 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
                   "Regression: LastSessionState recalled vcf_cutoff=74");
         }
         tmpSess.deleteFile();
+#if JUCE_MAC
+        check(proc.lastSessionForTesting().standaloneSettingsFile()
+                  == juce::File("~/Library/Application Support/OpenAM-SX240.settings"),
+              "Regression: LastSessionState checks the settings file that the Standalone app writes");
+#endif
     }
 
     {
