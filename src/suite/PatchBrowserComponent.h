@@ -455,7 +455,7 @@ public:
         const juce::String countTxt = juce::String(static_cast<int>(filtered_.size())) + " patches";
         g.drawText(countTxt, 238, 10, 140, 20, juce::Justification::centredLeft);
         if (showImportCta_) {
-            g.drawText("Drop .syx / .zip banks anywhere", 380, 10, std::max(0, getWidth() - 470), 20,
+            g.drawText("Drop .syx banks anywhere", 380, 10, std::max(0, getWidth() - 470), 20,
                        juce::Justification::centredRight, true);
         }
     }
