@@ -1,6 +1,6 @@
 # OpenAM-SX240
 
-Hardware-level emulator of the 1984 SX-240 8-voice programmable polyphonic analog synthesizer, packaged as a VST3, AU, LV2, and Standalone instrument. It executes the original dual Intel P8031AH (MCS-51) Master and Slave firmware ROMs in lockstep at 12.000 MHz and drives a circuit-level model of the SYN-54 analog voice board and ST-17 triple-phase BBD ensemble directly from the Slave CPU's live 8253 PIT dividers, 48-channel sample-and-hold DAC, and hardware latches.
+Hardware-level emulator of the 1984 SX-240 8-voice programmable polyphonic analog synthesizer, packaged as a VST3, AU, CLAP, LV2, and Standalone instrument. It executes the original dual Intel P8031AH (MCS-51) Master and Slave firmware ROMs in lockstep at 12.000 MHz and drives a circuit-level model of the SYN-54 analog voice board and ST-17 triple-phase BBD ensemble directly from the Slave CPU's live 8253 PIT dividers, 48-channel sample-and-hold DAC, and hardware latches.
 
 Unofficial hardware preservation project; independent software instrument.
 
@@ -73,7 +73,7 @@ Measured at 48 kHz unless noted:
 
 ## Building from source
 
-Requires CMake 3.22+ and a C11/C++17 compiler. Formats default to VST3 and Standalone, plus AU on macOS and LV2 on Linux (override via `-DSX240_FORMATS=...`). JUCE 8.0.9 is fetched from GitHub unless `-DSX240_JUCE_DIR=/path/to/JUCE` is set.
+Requires CMake 3.22+ and a C11/C++17 compiler. Formats default to VST3, CLAP and Standalone, plus AU on macOS and LV2 on Linux (override via `-DSX240_FORMATS=...`; `-DOPENAM_BUILD_CLAP=OFF` skips CLAP). JUCE 8.0.9 is fetched from GitHub unless `-DSX240_JUCE_DIR=/path/to/JUCE` is set.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -86,7 +86,7 @@ On Windows with LLVM `clang-cl`, Ninja, and `xwin`:
 .\build.ps1
 ```
 
-Outputs are written under `build/OpenAMSX240_artefacts/Release/` (`VST3/OpenAM-SX240.vst3`, `AU/OpenAM-SX240.component` on macOS, `LV2/OpenAM-SX240.lv2` on Linux, and `Standalone/OpenAM-SX240`).
+Outputs are written under `build/OpenAMSX240_artefacts/Release/` (`VST3/OpenAM-SX240.vst3`, `CLAP/OpenAM-SX240.clap`, `AU/OpenAM-SX240.component` on macOS, `LV2/OpenAM-SX240.lv2` on Linux, and `Standalone/OpenAM-SX240`).
 
 ### Running tests
 
