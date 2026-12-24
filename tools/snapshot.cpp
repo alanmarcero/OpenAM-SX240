@@ -648,6 +648,21 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             check(offUnlit && lim->findColour(juce::TextButton::buttonColourId) == lit,
                   "Toolbar: LIM is unlit after a state sets the limiter Off and lit after a click turns it on");
         }
+        bar.setSize(sx240ui::Sx240Panel::kLogicalW, OpenAmSx240Editor::kToolbarH);
+        juce::TextButton* abCopy = nullptr;
+        for (auto* child : bar.getChildren())
+            if (auto* b = dynamic_cast<juce::TextButton*>(child); b != nullptr && b->getTitle() == "Copy A/B") abCopy = b;
+        check(abCopy != nullptr, "Toolbar has a Copy A/B button");
+        if (abCopy != nullptr) {
+            // Same font, indents and 0.7 minimum squash as LookAndFeel_V2::drawButtonText; Verdana is the Windows default.
+            const float fontH = std::min(16.0f, float(abCopy->getHeight()) * 0.6f);
+            const int indent = std::min(juce::roundToInt(fontH * 0.6f), 2 + std::min(abCopy->getWidth(), abCopy->getHeight()) / 4);
+            const float need = juce::GlyphArrangement::getStringWidth(juce::Font(juce::FontOptions("Verdana", fontH, juce::Font::plain)), "A>B") * 0.7f;
+            const int room = abCopy->getWidth() - 2 * indent;
+            if (need > float(room))
+                std::printf("  A>B label needs %.1f px, button has %d px\n", double(need), room);
+            check(need <= float(room), "Toolbar: the A>B label fits its button in the Windows default font");
+        }
     }
 
     // 7. Stuck notes: once every note is released and the release has ended, no voice may sound.
