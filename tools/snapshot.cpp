@@ -549,6 +549,26 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             ed->setSize(sx240ui::Sx240Panel::kLogicalW, sx240ui::Sx240Panel::kLogicalH + chromeH);
             const auto report = ed->panel().runGeometrySelfTest();
             check(report.isEmpty(), report.toRawUTF8());
+            // Right-click the master volume slider (logical rect 56, 60, 24, 102 at scale 1).
+            auto& panel = ed->panel();
+            const juce::Point<float> volCentre(68.0f, 111.0f);
+            const auto now = juce::Time::getCurrentTime();
+            panel.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), volCentre,
+                                             juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier),
+                                             juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                             &panel, &panel, now, volCentre, now, 1, false));
+            const auto visibleMenu = []() -> juce::Component* {
+                auto& desktop = juce::Desktop::getInstance();
+                for (int i = 0; i < desktop.getNumComponents(); ++i)
+                    if (auto* c = desktop.getComponent(i); c->getName() == "menu" && c->isVisible()) return c;
+                return nullptr;
+            };
+            const int menuX = visibleMenu() != nullptr ? visibleMenu()->getScreenX() : -1;
+            const int sliderX = panel.getScreenX() + 56;
+            if (std::abs(menuX - sliderX) > 1)
+                std::printf("  Volume menu x=%d, slider x=%d\n", menuX, sliderX);
+            check(std::abs(menuX - sliderX) <= 1, "Volume slider menu opens at the slider, not at the panel edge");
+            juce::PopupMenu::dismissAllActiveMenus();
         }
     }
 

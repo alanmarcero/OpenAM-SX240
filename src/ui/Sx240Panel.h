@@ -103,6 +103,7 @@ private:
 
     // Hit testing & coordinate conversion
     juce::Point<float> toLogical(juce::Point<float> p) const;
+    juce::Rectangle<int> logicalToScreenRect(juce::Rectangle<float> logicalRect) const;
     int hitTestHwButton(juce::Point<float> p) const;
     int hitTestUtilButton(juce::Point<float> p) const;
     int hitTestParamCell(juce::Point<float> p) const;

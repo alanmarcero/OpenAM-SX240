@@ -539,6 +539,12 @@ juce::Point<float> Sx240Panel::toLogical(juce::Point<float> p) const {
              p.y * float(currentLogicalH()) / float(std::max(1, getHeight())) };
 }
 
+juce::Rectangle<int> Sx240Panel::logicalToScreenRect(juce::Rectangle<float> logicalRect) const {
+    const auto toLocal = juce::AffineTransform::scale(float(getWidth()) / float(kLogicalW),
+                                                      float(getHeight()) / float(std::max(1, currentLogicalH())));
+    return localAreaToGlobal(logicalRect.transformedBy(toLocal).getSmallestIntegerContainer());
+}
+
 void Sx240Panel::paintLed(juce::Graphics& g, juce::Point<float> c, float r, bool on, juce::Colour onColor) {
     g.setColour(juce::Colour(0xFF07080A));
     g.fillEllipse(c.x - r - 1.6f, c.y - r - 1.6f, (r + 1.6f) * 2.0f, (r + 1.6f) * 2.0f);
@@ -1480,7 +1486,7 @@ void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
 
     if (volSliderRect_.expanded(6.0f).contains(p)) {
         if (contextClick) {
-            proc_.midiCc().showMenu("master_vol", *this);
+            proc_.midiCc().showMenu("master_vol", *this, logicalToScreenRect(volSliderRect_));
             return;
         }
         draggingVol_ = true;
@@ -1492,7 +1498,7 @@ void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
     }
     if (lowerSliderRect_.expanded(6.0f).contains(p)) {
         if (contextClick) {
-            proc_.midiCc().showMenu("lower_vol", *this);
+            proc_.midiCc().showMenu("lower_vol", *this, logicalToScreenRect(lowerSliderRect_));
             return;
         }
         draggingLowerVol_ = true;

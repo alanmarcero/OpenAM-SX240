@@ -548,7 +548,7 @@ public:
             true);
     }
 
-    void showMenu(juce::String id, juce::Component &anchor)
+    void showMenu(juce::String id, juce::Component &anchor, juce::Rectangle<int> targetScreenArea = {})
     {
         juce::PopupMenu menu;
         addLockMenuItem(menu, id, 1);
@@ -568,7 +568,10 @@ public:
         menu.addItem(4, "Copy Value");
         menu.addItem(5, "Paste Value", hasCopiedNorm_);
 
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
+        auto options = juce::PopupMenu::Options().withTargetComponent(&anchor);
+        if (!targetScreenArea.isEmpty())
+            options = options.withTargetScreenArea(targetScreenArea);
+        menu.showMenuAsync(options,
             [this, parameterId = std::move(id), values = std::move(vals),
              safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
                 if (safe == nullptr || selection == 0)
