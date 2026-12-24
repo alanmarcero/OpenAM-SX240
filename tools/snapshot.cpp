@@ -572,6 +572,32 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
             ed->setSettingsOverlayVisible(false);
             ed->setParamOverlayVisible(true);
             { juce::Image img(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true); juce::Graphics g(img); ed->paintEntireComponent(g, false); }
+            juce::Slider* cutoff = nullptr;
+            for (auto* child : ed->getChildren())
+                for (auto* grandChild : child->getChildren())
+                    if (auto* s = dynamic_cast<juce::Slider*>(grandChild); s != nullptr && s->getTitle() == "VCF Cutoff") cutoff = s;
+            check(cutoff != nullptr, "Param overlay shows a VCF Cutoff slider");
+            if (cutoff != nullptr) {
+                const auto mouse = [&](juce::ModifierKeys mods, float x) {
+                    const juce::Point<float> pos(x, float(cutoff->getHeight()) * 0.5f);
+                    const auto now = juce::Time::getCurrentTime();
+                    return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pos, mods,
+                                            juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                            cutoff, cutoff, now, pos, now, 1, false);
+                };
+                const juce::ModifierKeys rightClick(juce::ModifierKeys::rightButtonModifier);
+                const juce::ModifierKeys altClick(juce::ModifierKeys::altModifier | juce::ModifierKeys::leftButtonModifier);
+                auto* param = proc2.apvts().getParameter("vcf_cutoff");
+                const float before = param->getValue();
+                cutoff->mouseDown(mouse(rightClick, 2.0f));
+                cutoff->mouseUp(mouse(rightClick, 2.0f));
+                cutoff->mouseDown(mouse(altClick, 40.0f));
+                cutoff->mouseDrag(mouse(altClick, 140.0f));
+                cutoff->mouseUp(mouse(altClick, 140.0f));
+                if (param->getValue() != before)
+                    std::printf("  Param overlay: vcf_cutoff %.4f -> %.4f\n", double(before), double(param->getValue()));
+                check(param->getValue() == before, "Param overlay: right-click and Alt-drag leave the slider value unchanged");
+            }
             ed->setParamOverlayVisible(false);
         }
     }

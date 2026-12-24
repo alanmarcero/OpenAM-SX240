@@ -204,11 +204,30 @@ private:
         }
     }
 
+    // Right-click and Alt-click open the MIDI menu, so the slider ignores them.
+    class MenuGuardSlider final : public juce::Slider {
+    public:
+        void mouseDown(const juce::MouseEvent& e) override {
+            menuClick_ = e.mods.isPopupMenu() || e.mods.isAltDown();
+            if (!menuClick_) juce::Slider::mouseDown(e);
+        }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if (!menuClick_) juce::Slider::mouseDrag(e);
+        }
+        void mouseUp(const juce::MouseEvent& e) override {
+            if (!menuClick_) juce::Slider::mouseUp(e);
+            menuClick_ = false;
+        }
+
+    private:
+        bool menuClick_ = false;
+    };
+
     struct ParamCell {
         juce::String id;
         juce::String label;
         juce::Label lbl;
-        juce::Slider slider;
+        MenuGuardSlider slider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
     };
 
