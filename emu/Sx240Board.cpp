@@ -56,6 +56,14 @@ char decodePatchCharCode(uint8_t c) noexcept {
     if (c <= 9) return char('0' + c);
     if (c >= 0x0A && c <= 0x23) return char('A' + (c - 0x0A));
     switch (c) {
+        case 0x24: return '[';
+        case 0x25: return ']';
+        case 0x26: return '"';
+        case 0x27: return '$';
+        case 0x28: return '%';
+        case 0x29: return '&';
+        case 0x2A: return '<';
+        case 0x2B: return '>';
         case 0x2C: return '*';
         case 0x2D: return '+';
         case 0x2E: return '-';
