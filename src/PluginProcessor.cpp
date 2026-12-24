@@ -1037,6 +1037,8 @@ void OpenAmSx240Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
     if (!lock.owns_lock()) return;
     performAllNotesOffLocked(false, false, false);
+    // A deferred note-on would play on resume without its note-off.
+    deferredMidiHead_ = deferredMidiTail_ = deferredMidiCount_ = 0;
     bypassReleased_ = true;
 }
 
