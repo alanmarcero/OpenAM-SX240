@@ -108,6 +108,10 @@ int main(int argc, char** argv) {
     check(checksumOk, "All 48 patches have valid internal NVRAM checksum u[0x45]");
     check(namesOk && expectedNames[0] == "BA01A101" && expectedNames[47] == "PLJP0864",
           "All 48 patch names decode cleanly (A-1 BA01A101 .. F-8 PLJP0864)");
+    std::array<uint8_t, Sx240Board::kPatchBytes> symbols{};
+    for (size_t pos = 0; pos < 8; ++pos) symbols[7 - pos] = uint8_t(0x24 + pos);
+    check(Sx240Board::decodePatchName(symbols.data()) == "[]\"$%&<>",
+          "Patch names decode codes 0x24..0x2B as the naming-key symbols [ ] \" $ % & < >");
 
     Sx240Board board;
     check(board.loadSysexToNvram(raw.data(), raw.size()) == Sx240Board::kNumPatches,
