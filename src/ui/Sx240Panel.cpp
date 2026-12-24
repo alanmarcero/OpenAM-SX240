@@ -1365,32 +1365,41 @@ void Sx240Panel::addEmissiveBloom(juce::Image& frame) {
     }
     struct BloomPass { int radius; float gain; };
     constexpr BloomPass passes[] = { { 2, 0.28f }, { 1, 0.62f } };
+    const float sx = float(frame.getWidth()) / float(kLogicalW);
+    const float sy = float(frame.getHeight()) / float(currentLogicalH());
     for (const auto& pass : passes) {
+        const int radius = std::max(1, juce::roundToInt(float(pass.radius) * sx));
         bloomSrc_.clear(bloomSrc_.getBounds(), juce::Colours::black);
         {
             juce::Graphics emitters(bloomSrc_);
-            emitters.addTransform(juce::AffineTransform::scale(0.5f));
+            emitters.addTransform(juce::AffineTransform::scale(0.5f * sx, 0.5f * sy));
             paintEmitters(emitters);
         }
-        blurAxis(bloomSrc_, bloomTmp_, pass.radius, true);
-        blurAxis(bloomTmp_, bloomSrc_, pass.radius, false);
-        blurAxis(bloomSrc_, bloomTmp_, pass.radius, true);
-        blurAxis(bloomTmp_, bloomSrc_, pass.radius, false);
+        blurAxis(bloomSrc_, bloomTmp_, radius, true);
+        blurAxis(bloomTmp_, bloomSrc_, radius, false);
+        blurAxis(bloomSrc_, bloomTmp_, radius, true);
+        blurAxis(bloomTmp_, bloomSrc_, radius, false);
         compositeBloom(frame, bloomSrc_, pass.gain);
     }
 }
 
 void Sx240Panel::paint(juce::Graphics& windowG) {
     const int lh = currentLogicalH();
+    // Paint at device pixels. Stretching a logical-size image drops pixel columns from text.
+    const float ds = windowG.getInternalContext().getPhysicalPixelScaleFactor();
+    const int fw = std::max(1, juce::roundToInt(float(getWidth()) * ds));
+    const int fh = std::max(1, juce::roundToInt(float(getHeight()) * ds));
     // Software images: Direct2D defers Graphics draws until destruction, hiding them from bloom BitmapData.
-    if (frameImage_.getWidth() != kLogicalW || frameImage_.getHeight() != lh) {
-        frameImage_ = juce::Image(juce::Image::ARGB, kLogicalW, lh, true, juce::SoftwareImageType());
+    if (frameImage_.getWidth() != fw || frameImage_.getHeight() != fh) {
+        frameImage_ = juce::Image(juce::Image::ARGB, fw, fh, true, juce::SoftwareImageType());
         frameDirty_ = true;
     }
 
     if (frameDirty_) {
     {
     juce::Graphics g(frameImage_);
+    g.addTransform(juce::AffineTransform::scale(float(fw) / float(kLogicalW), float(fh) / float(lh)));
+    g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
     if (keyboardVisible_)
         g.drawImageAt(surfaceCache_, 0, 0);
     else
@@ -1464,7 +1473,7 @@ void Sx240Panel::paint(juce::Graphics& windowG) {
     }
 
     windowG.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
-    windowG.drawImage(frameImage_, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+    windowG.drawImageTransformed(frameImage_, juce::AffineTransform::scale(1.0f / ds));
 }
 
 int Sx240Panel::hitTestHwButton(juce::Point<float> p) const {
