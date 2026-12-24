@@ -192,6 +192,14 @@ void compositeBloom(juce::Image& frame, const juce::Image& bloom, float gain) {
     const int bh = bloom.getHeight();
     juce::Image::BitmapData frameData(frame, juce::Image::BitmapData::readWrite);
     juce::Image::BitmapData bloomData(bloom, juce::Image::BitmapData::readOnly);
+    // A frame row that samples only dark bloom rows gets no glow.
+    constexpr int kMinGlow = 36;
+    std::vector<bool> lit(size_t(bh), false);
+    for (int y = 0; y < bh; ++y) {
+        const auto* row = reinterpret_cast<const juce::PixelARGB*>(bloomData.getLinePointer(y));
+        for (int x = 0; x < bw && !lit[size_t(y)]; ++x)
+            lit[size_t(y)] = row[x].getRed() + row[x].getGreen() + row[x].getBlue() >= kMinGlow;
+    }
 
     for (int y = 0; y < fh; ++y) {
         auto* frameRow = reinterpret_cast<juce::PixelARGB*>(frameData.getLinePointer(y));
@@ -199,6 +207,7 @@ void compositeBloom(juce::Image& frame, const juce::Image& bloom, float gain) {
         const int y0 = std::clamp(int(std::floor(sy)), 0, bh - 1);
         const int y1 = std::min(y0 + 1, bh - 1);
         const float fy = std::clamp(sy - std::floor(sy), 0.0f, 1.0f);
+        if (!lit[size_t(y0)] && !lit[size_t(y1)]) continue;
         const auto* row0 = reinterpret_cast<const juce::PixelARGB*>(bloomData.getLinePointer(y0));
         const auto* row1 = reinterpret_cast<const juce::PixelARGB*>(bloomData.getLinePointer(y1));
         for (int x = 0; x < fw; ++x) {
@@ -216,7 +225,7 @@ void compositeBloom(juce::Image& frame, const juce::Image& bloom, float gain) {
                            + (row1[x0].getGreen() * w01) + (row1[x1].getGreen() * w11);
             const float bb = (row0[x0].getBlue() * w00) + (row0[x1].getBlue() * w10)
                            + (row1[x0].getBlue() * w01) + (row1[x1].getBlue() * w11);
-            if (br + bg + bb < 36.0f) continue;
+            if (br + bg + bb < float(kMinGlow)) continue;
             frameRow[x].setARGB(255,
                                 uint8_t(std::min(255, int(frameRow[x].getRed()) + int(br * gain))),
                                 uint8_t(std::min(255, int(frameRow[x].getGreen()) + int(bg * gain))),
@@ -1357,28 +1366,26 @@ void Sx240Panel::paintEmitters(juce::Graphics& g) const {
 }
 
 void Sx240Panel::addEmissiveBloom(juce::Image& frame) {
-    const int bw = std::max(1, frame.getWidth() / 2);
-    const int bh = std::max(1, frame.getHeight() / 2);
+    // The glow is soft, so half the logical size is enough at any display scale.
+    const int bw = std::max(1, kLogicalW / 2);
+    const int bh = std::max(1, currentLogicalH() / 2);
     if (bloomSrc_.getWidth() != bw || bloomSrc_.getHeight() != bh) {
         bloomSrc_ = juce::Image(juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
         bloomTmp_ = juce::Image(juce::Image::ARGB, bw, bh, true, juce::SoftwareImageType());
     }
     struct BloomPass { int radius; float gain; };
     constexpr BloomPass passes[] = { { 2, 0.28f }, { 1, 0.62f } };
-    const float sx = float(frame.getWidth()) / float(kLogicalW);
-    const float sy = float(frame.getHeight()) / float(currentLogicalH());
     for (const auto& pass : passes) {
-        const int radius = std::max(1, juce::roundToInt(float(pass.radius) * sx));
         bloomSrc_.clear(bloomSrc_.getBounds(), juce::Colours::black);
         {
             juce::Graphics emitters(bloomSrc_);
-            emitters.addTransform(juce::AffineTransform::scale(0.5f * sx, 0.5f * sy));
+            emitters.addTransform(juce::AffineTransform::scale(0.5f));
             paintEmitters(emitters);
         }
-        blurAxis(bloomSrc_, bloomTmp_, radius, true);
-        blurAxis(bloomTmp_, bloomSrc_, radius, false);
-        blurAxis(bloomSrc_, bloomTmp_, radius, true);
-        blurAxis(bloomTmp_, bloomSrc_, radius, false);
+        blurAxis(bloomSrc_, bloomTmp_, pass.radius, true);
+        blurAxis(bloomTmp_, bloomSrc_, pass.radius, false);
+        blurAxis(bloomSrc_, bloomTmp_, pass.radius, true);
+        blurAxis(bloomTmp_, bloomSrc_, pass.radius, false);
         compositeBloom(frame, bloomSrc_, pass.gain);
     }
 }
@@ -1394,16 +1401,16 @@ void Sx240Panel::paint(juce::Graphics& windowG) {
         frameImage_ = juce::Image(juce::Image::ARGB, fw, fh, true, juce::SoftwareImageType());
         frameDirty_ = true;
     }
+    // Rescale once per size. Resampling on each repaint is slow at 2x.
+    const int sh = juce::roundToInt(float(kLogicalH) * float(fh) / float(lh));
+    if (surfaceScaled_.getWidth() != fw || surfaceScaled_.getHeight() != sh)
+        surfaceScaled_ = surfaceCache_.rescaled(fw, sh, juce::Graphics::highResamplingQuality);
 
     if (frameDirty_) {
     {
     juce::Graphics g(frameImage_);
+    g.drawImageAt(surfaceScaled_, 0, 0);
     g.addTransform(juce::AffineTransform::scale(float(fw) / float(kLogicalW), float(fh) / float(lh)));
-    g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
-    if (keyboardVisible_)
-        g.drawImageAt(surfaceCache_, 0, 0);
-    else
-        g.drawImage(surfaceCache_, 0, 0, kLogicalW, lh, 0, 0, kLogicalW, lh);
 
     paintRearLegend(g);
     const auto rule = [&](float y) {
