@@ -78,6 +78,29 @@ juce::Colour paramLedColour(uint8_t ledByte) {
     return juce::Colour(kLedRed);
 }
 
+// Add the section legend: some cells share silk text.
+juce::String paramCellName(int idx) {
+    const auto& info = kParamCells[idx];
+    const char* section = "";
+    if ((idx >= 11 && idx <= 16) || (idx >= 33 && idx <= 36)) section = "VCF ";
+    else if (idx == 17 || idx == 18 || idx >= 38) section = "VCA ";
+    else if (idx >= 24 && idx <= 27) section = "DCO ";
+    else if (idx >= 29 && idx <= 32) section = "LFO ";
+    return section + ((info.line2[0] != '\0') ? (juce::String(info.line1) + " " + info.line2) : juce::String(info.line1));
+}
+
+// Cursor caps have no text. Some switches share silk text.
+juce::String switchName(const juce::String& label, const juce::String& subLabel, int idx) {
+    if (idx < 3) return juce::StringArray{ "CURSOR LEFT", "CURSOR UP/DOWN", "CURSOR RIGHT" }[idx];
+    const juce::String name = subLabel.isEmpty() ? label
+                            : label.endsWithChar('-') ? label.dropLastCharacters(1) + subLabel
+                            : label + (label.endsWithChar('/') ? "" : " ") + subLabel;
+    if (idx == 7 || idx == 8) return "LOWER " + name;
+    if (idx >= 9 && idx <= 11) return "UPPER " + name;
+    if (idx == 32 || idx == 33) return "LFO " + name;
+    return name;
+}
+
 bool isBlackKeyInOctave(int noteInOct) {
     return noteInOct == 1 || noteInOct == 3 || noteInOct == 6 || noteInOct == 8 || noteInOct == 10;
 }
@@ -1699,15 +1722,12 @@ void Sx240Panel::mouseMove(const juce::MouseEvent& e) {
         return;
     }
     if (np >= 0) {
-        const auto& info = kParamCells[np];
-        const juce::String nm = (info.line2[0] != '\0') ? (juce::String(info.line1) + " " + info.line2) : juce::String(info.line1);
-        onHoverInfo("SX-240 Parameter", nm, -1, false, false, "Click to select parameter on the front panel");
+        onHoverInfo("SX-240 Parameter", paramCellName(np), -1, false, false, "Click to select parameter on the front panel");
         return;
     }
     if (nh >= 0) {
         const auto& b = hwButtons_[size_t(nh)];
-        const juce::String nm = b.subLabel.isNotEmpty() ? (b.label + " " + b.subLabel) : (b.label.isNotEmpty() ? b.label : "CURSOR");
-        onHoverInfo("Panel Switch", nm, -1, false, false, "SX-240 front-panel switch");
+        onHoverInfo("Panel Switch", switchName(b.label, b.subLabel, nh), -1, false, false, "SX-240 front-panel switch");
         return;
     }
     if (nu >= 0) {
@@ -1917,6 +1937,12 @@ juce::String Sx240Panel::runGeometrySelfTest() {
     const float whiteW = keyboardRect_.getWidth() / 36.0f;
     const auto keyPt = juce::Point<float>(keyboardRect_.getX() + whiteW * 0.5f, keyboardRect_.getBottom() - 24.0f);
     bad(hitTestKey(keyPt) == 0, "key 0 hit target");
+
+    juce::StringArray names;
+    for (int i = 0; i < 42; ++i) names.addIfNotAlreadyThere(paramCellName(i));
+    for (size_t i = 0; i < hwButtons_.size(); ++i)
+        names.addIfNotAlreadyThere(switchName(hwButtons_[i].label, hwButtons_[i].subLabel, int(i)));
+    bad(names.size() == 42 + int(hwButtons_.size()), "two controls share a hover name");
     const auto modPt = juce::Point<float>(modWheelRect_.getCentreX(), modWheelRect_.getY() + 3.0f);
     bad(hitTestUtilButton(modPt) < 0, "mod slider overlaps a utility button");
 
