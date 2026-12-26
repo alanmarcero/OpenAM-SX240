@@ -269,7 +269,7 @@ OpenAmSx240Editor::OpenAmSx240Editor(OpenAmSx240Processor& proc)
     cb.onSelectAb = [this](int slot) { processor_.selectAbSlot(slot); };
     cb.onCopyAb = [this] { processor_.copyActiveAbSlot(); };
     cb.onPanic = [this] {
-        releaseAllQwertyNotes();
+        stopAuditionAndPerformance();
         processor_.allNotesOff();
     };
     cb.onMasterVolumeChanged = [this](float db) {
@@ -324,13 +324,7 @@ OpenAmSx240Editor::OpenAmSx240Editor(OpenAmSx240Processor& proc)
 
 OpenAmSx240Editor::~OpenAmSx240Editor() {
     stopTimer();
-    if (auditionActive_) {
-        auditionActive_ = false;
-        processor_.uiSetKey(24, false);
-        processor_.uiSetKey(28, false);
-        processor_.uiSetKey(31, false);
-    }
-    releaseAllQwertyNotes();
+    stopAuditionAndPerformance();
     fileChooser_.reset();
     paramOverlay_.reset();
     patchBrowser_.reset();
@@ -379,6 +373,7 @@ void OpenAmSx240Editor::applyAspectAndSize(int preferredWidth) {
 }
 
 void OpenAmSx240Editor::setKeyboardVisible(bool visible) {
+    if (!visible) stopAuditionAndPerformance();
     keyboardVisible_ = visible;
     panel_.setKeyboardVisible(visible);
     if (suiteToolbar_) suiteToolbar_->setKeyboardVisibleState(visible);
@@ -388,7 +383,11 @@ void OpenAmSx240Editor::setKeyboardVisible(bool visible) {
 
 void OpenAmSx240Editor::setBrowserOverlayVisible(bool show) {
     if (show && !patchBrowser_) { togglePatchBrowserOverlay(); return; }
-    if (!show && patchBrowser_) { patchBrowser_.reset(); repaint(); }
+    if (!show && patchBrowser_) {
+        stopAuditionAndPerformance();
+        patchBrowser_.reset();
+        repaint();
+    }
 }
 
 void OpenAmSx240Editor::setSettingsOverlayVisible(bool show) {
@@ -421,7 +420,12 @@ void OpenAmSx240Editor::toggleParamOverlay() {
 }
 
 void OpenAmSx240Editor::togglePatchBrowserOverlay() {
-    if (patchBrowser_) { patchBrowser_.reset(); repaint(); return; }
+    if (patchBrowser_) {
+        stopAuditionAndPerformance();
+        patchBrowser_.reset();
+        repaint();
+        return;
+    }
     settingsDialog_.reset();
     paramOverlay_.reset();
     processor_.rebuildPatchManagerBanks();
@@ -498,7 +502,12 @@ void OpenAmSx240Editor::togglePatchBrowserOverlay() {
     cb.onDuplicateUserBank = [this](const juce::String& id) { processor_.duplicateUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
     cb.onDeleteUserBank = [this](const juce::String& id) { processor_.deleteUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
     cb.onRescan = [this] { processor_.rebuildPatchManagerBanks(); };
-    cb.onClose = [this] { patchBrowser_.reset(); repaint(); };
+    cb.onStopAudition = [this] { stopAuditionAndPerformance(); };
+    cb.onClose = [this] {
+        stopAuditionAndPerformance();
+        patchBrowser_.reset();
+        repaint();
+    };
 
     patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
     patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF36C2DA)));
@@ -660,11 +669,32 @@ void OpenAmSx240Editor::releaseAllQwertyNotes() {
     }
 }
 
-void OpenAmSx240Editor::focusLost(FocusChangeType /*cause*/) {
+void OpenAmSx240Editor::stopAuditionAndPerformance() {
+    ++auditionGen_;
+    if (auditionActive_) {
+        auditionActive_ = false;
+        processor_.uiSetKey(24, false);
+        processor_.uiSetKey(28, false);
+        processor_.uiSetKey(31, false);
+    }
     releaseAllQwertyNotes();
+    panel_.releasePerformanceInputs();
+}
+
+void OpenAmSx240Editor::focusLost(FocusChangeType /*cause*/) {
+    stopAuditionAndPerformance();
 }
 
 bool OpenAmSx240Editor::keyPressed(const juce::KeyPress& key) {
+    if (juce::Component::getCurrentlyModalComponent() != nullptr) return false;
+    if (key == juce::KeyPress::escapeKey) {
+        stopAuditionAndPerformance();
+        if (patchBrowser_ != nullptr) { setBrowserOverlayVisible(false); return true; }
+        if (settingsDialog_ != nullptr) { setSettingsOverlayVisible(false); return true; }
+        if (paramOverlay_ != nullptr) { setParamOverlayVisible(false); return true; }
+        processor_.allNotesOff();
+        return true;
+    }
     if (patchBrowser_ != nullptr || settingsDialog_ != nullptr || paramOverlay_ != nullptr) return false;
     if (dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr)
         return false;
@@ -672,11 +702,6 @@ bool OpenAmSx240Editor::keyPressed(const juce::KeyPress& key) {
     if (mods.isCommandDown() && !mods.isAltDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
         if (mods.isShiftDown()) processor_.performRedo();
         else                    processor_.performUndo();
-        return true;
-    }
-    if (key == juce::KeyPress::escapeKey) {
-        releaseAllQwertyNotes();
-        processor_.allNotesOff();
         return true;
     }
     if (!qwertyEnabled_ || mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())

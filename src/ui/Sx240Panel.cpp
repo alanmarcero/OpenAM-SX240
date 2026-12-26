@@ -335,7 +335,27 @@ Sx240Panel::Sx240Panel(OpenAmSx240Processor& proc)
 
 Sx240Panel::~Sx240Panel() {
     stopTimer();
+    releasePerformanceInputs();
+}
+
+void Sx240Panel::releasePerformanceInputs() {
+    draggingVol_ = false;
+    draggingLowerVol_ = false;
+    draggingWheel_ = false;
+    draggingMod_ = false;
     endGesture();
+    if (draggingBender_ || std::abs(snap_.pitchBendLever) > 1e-4f) {
+        draggingBender_ = false;
+        proc_.uiSetPitchBendLever(0.0f);
+    }
+    if (activeHwBtn_ >= 0 && size_t(activeHwBtn_) < hwButtons_.size()) {
+        proc_.uiSetPanelButton(hwButtons_[size_t(activeHwBtn_)].row, hwButtons_[size_t(activeHwBtn_)].bit, false);
+        activeHwBtn_ = -1;
+    }
+    if (mouseKeyDown_ >= 0) {
+        proc_.uiSetKey(mouseKeyDown_, false);
+        mouseKeyDown_ = -1;
+    }
 }
 
 void Sx240Panel::beginGestureFor(const char* paramId) {
@@ -399,6 +419,7 @@ void Sx240Panel::timerCallback() {
 }
 
 void Sx240Panel::setKeyboardVisible(bool visible) {
+    if (!visible) releasePerformanceInputs();
     if (keyboardVisible_ == visible) return;
     keyboardVisible_ = visible;
     placeUtilityStrip();
@@ -1669,7 +1690,12 @@ void Sx240Panel::mouseDrag(const juce::MouseEvent& e) {
     }
     if (mouseKeyDown_ >= 0) {
         const int k = hitTestKey(p);
-        if (k >= 0 && k != mouseKeyDown_) {
+        if (k < 0) {
+            proc_.uiSetKey(mouseKeyDown_, false);
+            mouseKeyDown_ = -1;
+            return;
+        }
+        if (k != mouseKeyDown_) {
             proc_.uiSetKey(mouseKeyDown_, false);
             mouseKeyDown_ = k;
             proc_.uiSetKey(mouseKeyDown_, true);
@@ -1677,7 +1703,8 @@ void Sx240Panel::mouseDrag(const juce::MouseEvent& e) {
     }
 }
 
-void Sx240Panel::mouseUp(const juce::MouseEvent&) {
+void Sx240Panel::mouseUp(const juce::MouseEvent& e) {
+    if (e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown()) return;
     draggingVol_ = false;
     draggingLowerVol_ = false;
     draggingWheel_ = false;
