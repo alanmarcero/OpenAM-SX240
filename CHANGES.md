@@ -1,5 +1,10 @@
 # OpenAM-SX240 changes
 
+## 0.3.5
+- Wired the emulated 8031 `TAPE ENABLE` LED, removed the unused `FAST VIEW` LED slit, and decoded VFD quote and symbol characters accurately in hover readouts.
+- Direct value entry parses formatted parameter text, popup menus anchor to their target controls, and widened the `A>B` toolbar button.
+- Released off-keybed glissando mouse notes and keyboard-hide performance inputs cleanly, and cleared active MIDI CC overrides on default reset.
+
 ## 0.3.4
 - The panel draws at the screen's pixel density. Labels stay sharp at the default 1280x650 size and at every display scale, where letters lost pixel columns or turned blocky before.
 - The patch-naming legend sits over the key that enters each character, and SPACE, CLEAR and BACK sit over their keys. A name typed from the legend no longer gets the wrong character, and the keys under SPACE no longer clear the name.
