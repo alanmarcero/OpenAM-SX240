@@ -44,6 +44,7 @@ private:
     void applyAspectAndSize(int preferredWidth);
     void applyUiPreferences(const suite::ExtendedSettings& s);
     void releaseAllQwertyNotes();
+    void stopAuditionAndPerformance();
     void togglePatchBrowserOverlay();
     void toggleExtendedSettingsOverlay();
     void toggleParamOverlay();

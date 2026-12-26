@@ -34,6 +34,7 @@ public:
         unisonStrip_.setScrollWheelEnabled(enabled);
     }
     void setKeyboardVisible(bool visible);
+    void releasePerformanceInputs();
     // Empty when the face, hit targets, and the volume / key / mod paths check out.
     juce::String runGeometrySelfTest();
     bool isKeyboardVisible() const noexcept { return keyboardVisible_; }
