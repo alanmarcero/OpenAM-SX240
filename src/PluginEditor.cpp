@@ -235,7 +235,7 @@ private:
     std::function<void()> onClose_;
     HoverFn onHover_;
     juce::Label titleLbl_;
-    juce::TextButton copyU2LBtn_, copyL2UBtn_, swapBtn_, closeBtn_;
+    suite::NoMenuClick<juce::TextButton> copyU2LBtn_, copyL2UBtn_, swapBtn_, closeBtn_;
     std::vector<std::unique_ptr<ParamCell>> cells_;
 };
 
@@ -367,7 +367,7 @@ void OpenAmSx240Editor::applyAspectAndSize(int preferredWidth) {
     const double ratio = double(logW) / double(logH);
     const int minW = 960;
     const int minH = int(std::lround(double(minW) / ratio));
-    const int maxW = 2160;
+    const int maxW = 3040;
     const int maxH = int(std::lround(double(maxW) / ratio));
 
     if (auto* c = getConstrainer()) c->setFixedAspectRatio(ratio);
@@ -521,7 +521,10 @@ void OpenAmSx240Editor::toggleExtendedSettingsOverlay() {
     cb.onSaveDefaults = [this]() { processor_.getExtendedSettings().saveDefaults("OpenAM-SX240"); };
     cb.onSaveCcProfile = [this](const juce::File& f) { processor_.midiCc().saveProfile(f); };
     cb.onLoadCcProfile = [this](const juce::File& f) {
-        if (processor_.midiCc().loadProfile(f)) processor_.markSessionStateDirty();
+        if (processor_.midiCc().loadProfile(f)) {
+            processor_.markSessionStateDirty();
+            if (settingsDialog_) settingsDialog_->refreshCcSummary();
+        }
     };
     cb.onClose = [this] { settingsDialog_.reset(); repaint(); };
 
@@ -594,6 +597,7 @@ void OpenAmSx240Editor::timerCallback() {
     const auto& ext = processor_.getExtendedSettings();
     suiteToolbar_->setMasterState(ext.rt.masterVolumeDb, ext.rt.limiterMode, ext.rt.lockMasterSection);
     suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
+    suiteToolbar_->setZoomPercent(juce::roundToInt(100.0f * float(getWidth()) / float(sx240ui::Sx240Panel::kLogicalW)));
     int activeVoices = 0;
     for (int v = 0; v < 8; ++v) if (s.activeVoices & (1u << v)) ++activeVoices;
     suiteToolbar_->updateTelemetry(s.peakL, s.peakR, s.limiterGrDb, s.clipped, activeVoices, s.cpuLoadPct);

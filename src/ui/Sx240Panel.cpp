@@ -482,7 +482,8 @@ void Sx240Panel::buildGeometry() {
     addHw("", "", 212.0f, 30.0f, 36.0f, 20.0f, 0, 6, -1, -1, CapStyle::CursorLeft);
     addHw("", "", 254.0f, 30.0f, 36.0f, 20.0f, 0, 5, -1, -1, CapStyle::CursorUpDown);
     addHw("", "", 296.0f, 30.0f, 36.0f, 20.0f, 0, 4, -1, -1, CapStyle::CursorRight);
-    addHw("FAST", "VIEW", 206.0f, 150.0f, 36.0f, 38.0f, 0, 7, 0, 7, CapStyle::Cyan);
+    // Master ROM 0x11C1 sets bit 0x3F only while held and never drives 0x2400.7; FAST VIEW has no hardware LED.
+    addHw("FAST", "VIEW", 206.0f, 150.0f, 36.0f, 38.0f, 0, 7, -1, -1, CapStyle::Cyan);
     addHw("UPPER", "LOWER", 340.0f, 150.0f, 42.0f, 38.0f, 1, 7, 1, 7, CapStyle::Amber);
 
     const float row1 = 230.0f;
@@ -517,7 +518,8 @@ void Sx240Panel::buildGeometry() {
     addHw("START", "", 186.0f, row2, 34.0f, 40.0f, 2, 7, 2, 7, CapStyle::Cream);
     addHw("DISABLE", "", 228.0f, row2, 42.0f, 40.0f, 2, 6, 2, 6, CapStyle::Cream);
     addHw("MEMORY", "WRITE", 1064.0f, row2, 34.0f, 40.0f, 0, 3, 0, 3, CapStyle::Amber);
-    addHw("TAPE", "ENABLE", 1122.0f, row2, 34.0f, 40.0f, 0, 2, -1, -1, CapStyle::Cream);
+    // Master ROM 0x251F writes 0x04 to 0x0070 (0x2400 bit 2) on entering Tape Enable mode.
+    addHw("TAPE", "ENABLE", 1122.0f, row2, 34.0f, 40.0f, 0, 2, 0, 2, CapStyle::Cream);
     addHw("MEMORY", "EXCHANGE", 1184.0f, row2, 34.0f, 40.0f, 0, 1, 0, 1, CapStyle::Cream);
     addHw("TUNE", "", 1246.0f, row2, 34.0f, 40.0f, 5, 0, 5, 0, CapStyle::Cream);
 
@@ -676,15 +678,17 @@ void Sx240Panel::paintHwButton(juce::Graphics& g, const HwButton& b, bool presse
         return;
     }
 
-    const auto slit = juce::Rectangle<float>(cap.getCentreX() - 6.0f, cap.getY() + 5.2f, 12.0f, 2.6f);
-    if (ledOn) {
-        g.setColour(juce::Colour(0xFFFF3A22));
-        g.fillRoundedRectangle(slit, 0.8f);
-        g.setColour(juce::Colour(0xFFFFE6DC));
-        g.fillRoundedRectangle(slit.reduced(3.2f, 0.7f), 0.4f);
-    } else {
-        g.setColour(juce::Colour(0xFF3A2A24));
-        g.fillRoundedRectangle(slit, 0.6f);
+    if (b.ledByte >= 0 && b.ledBit >= 0) {
+        const auto slit = juce::Rectangle<float>(cap.getCentreX() - 6.0f, cap.getY() + 5.2f, 12.0f, 2.6f);
+        if (ledOn) {
+            g.setColour(juce::Colour(0xFFFF3A22));
+            g.fillRoundedRectangle(slit, 0.8f);
+            g.setColour(juce::Colour(0xFFFFE6DC));
+            g.fillRoundedRectangle(slit.reduced(3.2f, 0.7f), 0.4f);
+        } else {
+            g.setColour(juce::Colour(0xFF3A2A24));
+            g.fillRoundedRectangle(slit, 0.6f);
+        }
     }
 
     if (b.label.isEmpty()) return;
@@ -1695,7 +1699,7 @@ void Sx240Panel::mouseUp(const juce::MouseEvent&) {
 }
 
 void Sx240Panel::mouseDoubleClick(const juce::MouseEvent& e) {
-    if (e.mods.isPopupMenu()) return;
+    if (e.mods.isPopupMenu() || e.mods.isAltDown()) return;
     const auto p = toLogical(e.position);
     if (modWheelRect_.expanded(4.0f).contains(p)) {
         draggingMod_ = false;
@@ -1728,59 +1732,74 @@ void Sx240Panel::mouseMove(const juce::MouseEvent& e) {
         hoverParamCell_ = np;
         markFrameDirty();
     }
-    if (!onHoverInfo) return;
+    auto emitHover = [this](const juce::String& name, const juce::String& val,
+                            int cc, bool locked, bool learning, const juce::String& desc) {
+        if (onHoverInfo)
+            onHoverInfo(name, val, cc, locked, learning, desc);
+        if (name.isEmpty()) {
+            setTooltip({});
+            return;
+        }
+        juce::String tip = name;
+        if (val.isNotEmpty()) tip += ": " + val;
+        if (cc >= 0) tip += " [CC " + juce::String(cc) + "]";
+        if (desc.isNotEmpty()) tip += " — " + desc;
+        setTooltip(tip);
+    };
+
     if (volSliderRect_.expanded(6.0f).contains(p)) {
-        onHoverInfo("Master Volume", juce::String(juce::roundToInt(snap_.masterVolume * 100.0f)) + "%",
-                    proc_.midiCc().assignment("master_vol"), proc_.midiCc().isLocked("master_vol"),
-                    proc_.midiCc().isLearning("master_vol"), "Drag to adjust, Shift=fine, double-click=reset, right-click=Lock/CC");
+        emitHover("Master Volume", juce::String(juce::roundToInt(snap_.masterVolume * 100.0f)) + "%",
+                  proc_.midiCc().assignment("master_vol"), proc_.midiCc().isLocked("master_vol"),
+                  proc_.midiCc().isLearning("master_vol"), "Drag to adjust, Shift=fine, double-click=reset, right-click=Lock/CC");
         return;
     }
     if (lowerSliderRect_.expanded(6.0f).contains(p)) {
-        onHoverInfo("Lower Volume", juce::String(juce::roundToInt(snap_.lowerVolume * 100.0f)) + "%",
-                    proc_.midiCc().assignment("lower_vol"), proc_.midiCc().isLocked("lower_vol"),
-                    proc_.midiCc().isLearning("lower_vol"), "Lower layer output balance");
+        emitHover("Lower Volume", juce::String(juce::roundToInt(snap_.lowerVolume * 100.0f)) + "%",
+                  proc_.midiCc().assignment("lower_vol"), proc_.midiCc().isLocked("lower_vol"),
+                  proc_.midiCc().isLearning("lower_vol"), "Lower layer output balance (double-click=reset, right-click=Lock/CC)");
         return;
     }
     if (wheelRect_.expanded(6.0f).contains(p)) {
-        onHoverInfo("Increment Wheel", snap_.vfdAscii, -1, false, false, "Drag or scroll to adjust selected parameter (Shift=fine)");
+        emitHover("Increment Wheel", snap_.vfdAscii, -1, false, false, "Drag or scroll to adjust selected parameter (Shift=fine)");
         return;
     }
     if (np >= 0) {
-        onHoverInfo("SX-240 Parameter", paramCellName(np), -1, false, false, "Click to select parameter on the front panel");
+        emitHover("SX-240 Parameter", paramCellName(np), -1, false, false, "Click to select parameter on the front panel");
         return;
     }
     if (nh >= 0) {
         const auto& b = hwButtons_[size_t(nh)];
-        onHoverInfo("Panel Switch", switchName(b.label, b.subLabel, nh), -1, false, false, "SX-240 front-panel switch");
+        emitHover("Panel Switch", switchName(b.label, b.subLabel, nh), -1, false, false, "SX-240 front-panel switch");
         return;
     }
     if (nu >= 0) {
-        onHoverInfo("Utility", utilButtons_[size_t(nu)].label, -1, false, false, "SX-240 utility action");
+        emitHover("Utility", utilButtons_[size_t(nu)].label, -1, false, false, "SX-240 utility action");
         return;
     }
     if (vfdRect_.contains(p)) {
-        onHoverInfo("VFD Display", snap_.vfdAscii, -1, false, false, "Click for patch menu; scroll to increment/decrement");
+        emitHover("VFD Display", snap_.vfdAscii, -1, false, false, "Click for patch menu; scroll to increment/decrement");
         return;
     }
     if (memProtectRect_.contains(p)) {
-        onHoverInfo("Memory Protect", snap_.memProtectRelease ? "Release (Write Enabled)" : "Protected",
-                    -1, false, false, "Click to toggle NVRAM write protect");
+        emitHover("Memory Protect", snap_.memProtectRelease ? "Release (Write Enabled)" : "Protected",
+                  -1, false, false, "Click to toggle NVRAM write protect");
         return;
     }
     if (benderRect_.expanded(4.0f).contains(p)) {
-        onHoverInfo("Pitch Bender", juce::String(juce::roundToInt(snap_.pitchBendLever * 100.0f)) + "%",
-                    -1, false, false, "Drag left/right to bend pitch");
+        emitHover("Pitch Bender", juce::String(juce::roundToInt(snap_.pitchBendLever * 100.0f)) + "%",
+                  -1, false, false, "Drag left/right to bend pitch");
         return;
     }
     if (modWheelRect_.expanded(4.0f).contains(p)) {
-        onHoverInfo("Modulation Slider", juce::String(juce::roundToInt(snap_.modWheel * 100.0f)) + "%",
-                    -1, false, false, "Drag or scroll for LFO modulation (double-click=reset)");
+        emitHover("Modulation Slider", juce::String(juce::roundToInt(snap_.modWheel * 100.0f)) + "%",
+                  1, false, false, "Drag or scroll for LFO modulation (double-click=reset)");
         return;
     }
-    onHoverInfo({}, {}, -1, false, false, {});
+    emitHover({}, {}, -1, false, false, {});
 }
 
 void Sx240Panel::mouseExit(const juce::MouseEvent&) {
+    setTooltip({});
     if (onHoverInfo) onHoverInfo({}, {}, -1, false, false, {});
     if (hoverHwBtn_ < 0 && hoverUtilBtn_ < 0 && hoverParamCell_ < 0)
         return;
@@ -1853,7 +1872,10 @@ void Sx240Panel::showPatchPopupMenu() {
         }
         menu.addSubMenu(juce::String("Bank ") + bChar, sub);
     }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+    auto opts = juce::PopupMenu::Options()
+                    .withTargetComponent(this)
+                    .withTargetScreenArea(logicalToScreenRect(vfdRect_));
+    menu.showMenuAsync(opts,
                        [safe = juce::Component::SafePointer<Sx240Panel>(this)](int chosen) {
                            if (safe != nullptr && chosen >= 1 && chosen <= 48)
                                safe->proc_.uiSelectProgram(chosen - 1);

@@ -13,7 +13,9 @@ namespace sx240ui {
 // 1984 SX-240 front panel measured from the instrument: wood cheeks, upper-right
 // parameter matrix, and the performance controls that are actually on the face.
 // Every LED and every 16-segment display character reflects the live Master 8031 ports.
-class Sx240Panel : public juce::Component, private juce::Timer {
+class Sx240Panel : public juce::Component,
+                   public juce::SettableTooltipClient,
+                   private juce::Timer {
 public:
     static constexpr int kLogicalW = 1520;
     static constexpr int kLogicalH = 722;
