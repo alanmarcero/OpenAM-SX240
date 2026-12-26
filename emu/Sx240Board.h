@@ -96,7 +96,7 @@ public:
 
     // Front Panel Switch Matrix (row 0..5 -> 0x2100..0x2105, bit 0..7)
     void setPanelButton(int row, int bit, bool pressed);
-    void pressPanelButtonBriefly(int row, int bit, int holdMs = 35);
+    void pressPanelButtonBriefly(int row, int bit, int holdMs = 75);
 
     // Memory Protect switch (0x2105.7: true = Release/Write-Enabled, false = Protected)
     void setMemoryProtectRelease(bool writeEnabled);

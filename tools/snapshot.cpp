@@ -655,6 +655,113 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
                 check(param->getValue() == before, "Param overlay: right-click and Alt-drag leave the slider value unchanged");
             }
             ed->setParamOverlayVisible(false);
+
+            // Verify PatchBrowser Close ignores right-click and Alt-click + 2px drag (TX81Z-c13)
+            ed->setBrowserOverlayVisible(true);
+            juce::Component* browserClose = nullptr;
+            for (auto* c : ed->getChildren())
+                for (auto* sub : c->getChildren())
+                    if (auto* tb = dynamic_cast<juce::TextButton*>(sub); tb != nullptr && tb->getButtonText() == "Close")
+                        browserClose = tb;
+            check(browserClose != nullptr, "PatchBrowser Close button found");
+            if (browserClose != nullptr) {
+                juce::Component::SafePointer<juce::Component> safeClose(browserClose);
+                const auto now = juce::Time::getCurrentTime();
+                for (const auto mod : { juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier),
+                                        juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier) }) {
+                    if (safeClose == nullptr) break;
+                    safeClose->mouseDown({ juce::Desktop::getInstance().getMainMouseSource(), { 8.0f, 8.0f }, mod,
+                                           1.0f, 0.0f, 0.0f, 0.0f, 0.0f, safeClose, safeClose, now, { 8.0f, 8.0f }, now, 1, false });
+                    safeClose->mouseDrag({ juce::Desktop::getInstance().getMainMouseSource(), { 10.0f, 9.0f }, mod,
+                                           1.0f, 0.0f, 0.0f, 0.0f, 0.0f, safeClose, safeClose, now, { 8.0f, 8.0f }, now, 1, false });
+                    safeClose->mouseUp({ juce::Desktop::getInstance().getMainMouseSource(), { 10.0f, 9.0f }, mod,
+                                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, safeClose, safeClose, now, { 8.0f, 8.0f }, now, 1, false });
+                }
+                const bool stayedOpen = (safeClose != nullptr && safeClose->isVisible());
+                if (safeClose != nullptr) {
+                    const juce::ModifierKeys leftMod(juce::ModifierKeys::leftButtonModifier);
+                    safeClose->mouseDown({ juce::Desktop::getInstance().getMainMouseSource(), { 8.0f, 8.0f }, leftMod,
+                                           1.0f, 0.0f, 0.0f, 0.0f, 0.0f, safeClose, safeClose, now, { 8.0f, 8.0f }, now, 1, false });
+                    safeClose->mouseUp({ juce::Desktop::getInstance().getMainMouseSource(), { 8.0f, 8.0f }, leftMod,
+                                         1.0f, 0.0f, 0.0f, 0.0f, 0.0f, safeClose, safeClose, now, { 8.0f, 8.0f }, now, 1, false });
+                }
+                check(stayedOpen && (safeClose == nullptr || !safeClose->isVisible()),
+                      "PatchBrowser Close ignores right-click and Alt-click + 2px drag");
+            }
+            ed->setBrowserOverlayVisible(false);
+        }
+
+        // Verify VFD decoder (SX240-c9), formatted text parsing (ATC1-c11), bipolar center Value menu (VA-c11), and panel LEDs (SX240-c7/c8)
+        {
+            sx240::Sx240Board vfdBoard;
+            auto vfdSnap = vfdBoard.saveSnapshot();
+            vfdSnap.panel.vfdHi = { 0x20, 0x04, 0x0D, 0xCE, 0xCB, 0x18, 0x00, 0x00 };
+            vfdSnap.panel.vfdLo = { 0x10, 0x08, 0x37, 0xB3, 0xA7, 0x00, 0x00, 0x00 };
+            vfdBoard.loadSnapshot(vfdSnap);
+            check(vfdBoard.decodeVfdAscii() == "  \"$%&<>",
+                  "SX240-c9: VFD 16-segment decoder maps double quote and naming symbols accurately");
+
+            auto* cut = proc2.apvts().getParameter("vcf_cutoff");
+            auto* crs = proc2.apvts().getParameter("dco2_coarse");
+            auto* mv = proc2.apvts().getParameter("master_vol");
+            check(cut != nullptr && juce::roundToInt(cut->convertFrom0to1(cut->getValueForText("50 / 99"))) == 50,
+                  "vcf_cutoff parses formatted '50 / 99' text without concatenating digits");
+            check(crs != nullptr && juce::roundToInt(crs->convertFrom0to1(crs->getValueForText("-12"))) == 37
+                      && juce::roundToInt(crs->convertFrom0to1(crs->getValueForText("12"))) == 61
+                      && juce::roundToInt(crs->convertFrom0to1(crs->getValueForText("0"))) == 49,
+                  "Bipolar dco2_coarse parses signed and unsigned formatted values");
+            check(mv != nullptr && std::fabs(mv->convertFrom0to1(mv->getValueForText("85 %")) - 0.85f) < 0.01f,
+                  "master_vol parses formatted percentage text accurately");
+
+            juce::PopupMenu valMenu;
+            std::vector<float> vals;
+            proc2.midiCc().addValueMenuItems(valMenu, "dco2_coarse", vals);
+            bool hasZeroCenter = false;
+            for (juce::PopupMenu::MenuItemIterator it(valMenu); it.next();)
+                if (it.getItem().text == "0") hasZeroCenter = true;
+            check(hasZeroCenter, "Bipolar 0..99 Value submenu includes center 0 (49)");
+
+            if (proc.getUiSnapshot().romsLoaded) {
+                OpenAmSx240Processor ledProc;
+                ledProc.setPlayConfigDetails(0, 2, 48000.0, 512);
+                ledProc.prepareToPlay(48000.0, 512);
+                juce::AudioBuffer<float> ledBuf(2, 512);
+                juce::MidiBuffer ledMidi;
+                auto pumpLed = [&](int blocks) {
+                    for (int b = 0; b < blocks; ++b) {
+                        ledBuf.clear();
+                        ledProc.processBlock(ledBuf, ledMidi);
+                    }
+                };
+                pumpLed(10);
+
+                // Master ROM 0x188D (JB 2E, 0x1891; RET) lights LFO START (panelLeds[2] bit 7) while held
+                // whenever LFO DISABLE (bit 2E = panelLeds[2] bit 6, lit on startup patch A-1) is active.
+                check((ledProc.getUiSnapshot().panel.panelLeds[2] & 0x40) != 0,
+                      "Startup patch A-1 begins with LFO DISABLE (panelLeds[2] bit 6) active");
+                ledProc.uiSetPanelButton(2, 7, true);
+                pumpLed(15);
+                const bool lfoStartLit = (ledProc.getUiSnapshot().panel.panelLeds[2] & 0x80) != 0;
+                ledProc.uiSetPanelButton(2, 7, false);
+                pumpLed(15);
+                const bool lfoStartOff = (ledProc.getUiSnapshot().panel.panelLeds[2] & 0x80) == 0;
+                ledProc.uiPressPanelButton(2, 6, 80);
+                pumpLed(24);
+                const bool lfoDisableCleared = (ledProc.getUiSnapshot().panel.panelLeds[2] & 0x40) == 0;
+                check(lfoStartLit && lfoStartOff && lfoDisableCleared,
+                      "SX240-c7: LFO START lights panelLeds[2] bit 7 while held and LFO DISABLE toggles bit 6");
+
+                // TAPE ENABLE enters tape mode (lighting panelLeds[0] bit 2) and pressing TAPE ENABLE again displays BREAK (1.5 s) and exits.
+                ledProc.uiSetMemoryProtectRelease(true);
+                pumpLed(4);
+                ledProc.uiPressPanelButton(0, 2, 80);
+                pumpLed(24);
+                const bool tapeLit = (ledProc.getUiSnapshot().panel.panelLeds[0] & 0x04) != 0;
+                ledProc.uiPressPanelButton(0, 2, 80);
+                pumpLed(165);
+                const bool tapeOff = (ledProc.getUiSnapshot().panel.panelLeds[0] & 0x04) == 0;
+                check(tapeLit && tapeOff, "SX240-c8: TAPE ENABLE toggles hardware panelLeds[0] bit 2");
+            }
         }
     }
 

@@ -48,6 +48,39 @@ struct ToolbarTheme
     }
 };
 
+// Right-click and Alt-click open parameter menus in the suite, so non-parameter controls ignore them.
+template <typename Control>
+struct NoMenuClick final : Control
+{
+    using Control::Control;
+    static bool isMenuClick(const juce::MouseEvent &e) noexcept
+    {
+        return e.mods.isPopupMenu() || e.mods.isAltDown();
+    }
+    void mouseDown(const juce::MouseEvent &e) override
+    {
+        menuGesture_ = isMenuClick(e);
+        if (!menuGesture_)
+            Control::mouseDown(e);
+    }
+    void mouseDrag(const juce::MouseEvent &e) override
+    {
+        if (!menuGesture_)
+            Control::mouseDrag(e);
+    }
+    void mouseUp(const juce::MouseEvent &e) override
+    {
+        if (!menuGesture_)
+            Control::mouseUp(e);
+    }
+    void mouseDoubleClick(const juce::MouseEvent &e) override
+    {
+        if (!isMenuClick(e))
+            Control::mouseDoubleClick(e);
+    }
+    bool menuGesture_ = false;
+};
+
 // Unified 30px top commercial toolbar docked above the hardware front panel (zero distortion to panel layout).
 class SuiteToolbar final : public juce::Component
 {
@@ -436,24 +469,6 @@ private:
     bool showMidiDrag_ = true;
     bool showPostFx_ = true;
     bool showKbToggle_ = true;
-
-    // Right-click and Alt-click open parameter menus in the suite, so these controls ignore them.
-    template <typename Control>
-    struct NoMenuClick final : Control
-    {
-        using Control::Control;
-        static bool isMenuClick(const juce::MouseEvent &e) { return e.mods.isPopupMenu() || e.mods.isAltDown(); }
-        // Decide at mouseDown so a mid-drag modifier change cannot leave the control pressed.
-        void mouseDown(const juce::MouseEvent &e) override
-        {
-            menuGesture_ = isMenuClick(e);
-            if (!menuGesture_) Control::mouseDown(e);
-        }
-        void mouseDrag(const juce::MouseEvent &e) override { if (!menuGesture_) Control::mouseDrag(e); }
-        void mouseUp(const juce::MouseEvent &e) override { if (!menuGesture_) Control::mouseUp(e); }
-        void mouseDoubleClick(const juce::MouseEvent &e) override { if (!isMenuClick(e)) Control::mouseDoubleClick(e); }
-        bool menuGesture_ = false;
-    };
 
     NoMenuClick<juce::TextButton> prevBtn_{"<"}, patchBtn_{"Init  v"}, nextBtn_{">"};
     NoMenuClick<juce::TextButton> undoBtn_{"<-"}, redoBtn_{"->"};

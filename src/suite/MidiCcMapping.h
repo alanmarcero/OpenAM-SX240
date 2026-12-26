@@ -439,7 +439,19 @@ public:
             }
             if (count <= 260) {
                 const int step = count <= 130 ? 5 : 10;
-                const int anchor = (lo == 0 && hi == 254) ? 127 : 0;
+                int anchor = (lo == 0 && hi == 254) ? 127 : 0;
+                if (anchor == 0 && lo >= 0) {
+                    const auto loTxt = parameter.getText(parameter.convertTo0to1(static_cast<float>(lo)), 64).trim();
+                    if (loTxt.startsWithChar('-') || loTxt.startsWithChar('L')) {
+                        for (int c : {(lo + hi + 1) / 2, (lo + hi) / 2}) {
+                            const auto cTxt = parameter.getText(parameter.convertTo0to1(static_cast<float>(c)), 64).trim();
+                            if (cTxt == "0" || cTxt == "+0" || cTxt == "-0" || cTxt == "00" || cTxt == "C") {
+                                anchor = c;
+                                break;
+                            }
+                        }
+                    }
+                }
                 int prev = lo - 1;
                 auto pushInt = [&](int v) {
                     v = juce::jlimit(lo, hi, v);
@@ -524,26 +536,28 @@ public:
         auto *entry = find(id);
         if (entry == nullptr)
             return;
+        const auto currentText = entry->parameter.getCurrentValueAsText();
         auto *aw = new juce::AlertWindow("Enter Value: " + entry->parameter.getName(64),
-                                         "Current: " + entry->parameter.getCurrentValueAsText(),
+                                         "Current: " + currentText,
                                          juce::MessageBoxIconType::NoIcon, &anchor);
-        aw->addTextEditor("val", juce::String(entry->effectiveValue()), "Value:");
+        aw->addTextEditor("val", currentText, "Value:");
         aw->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey));
         aw->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
         aw->enterModalState(true,
-            juce::ModalCallbackFunction::create([this, aw, paramId = std::move(id),
+            juce::ModalCallbackFunction::create([this, paramId = std::move(id),
+                                                 safeAw = juce::Component::SafePointer<juce::AlertWindow>(aw),
                                                  safe = juce::Component::SafePointer<juce::Component>(&anchor)](int res) {
-                if (res != 1 || safe == nullptr)
+                if (res != 1 || safe == nullptr || safeAw == nullptr)
                     return;
                 auto *e = find(paramId);
                 if (e == nullptr)
                     return;
-                const auto txt = aw->getTextEditorContents("val").trim();
+                const auto txt = safeAw->getTextEditorContents("val").trim();
                 if (txt.isEmpty())
                     return;
-                const auto rng = e->parameter.getNormalisableRange();
-                const float parsed = std::clamp(txt.getFloatValue(), rng.start, rng.end);
-                setNormalizedParam(*e, e->parameter.convertTo0to1(parsed));
+                const float norm = e->parameter.getValueForText(txt);
+                if (std::isfinite(norm))
+                    setNormalizedParam(*e, norm);
             }),
             true);
     }

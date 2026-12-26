@@ -88,7 +88,7 @@ public:
 
     // Hardware UI Actions (lock-free FIFO -> audio thread; safe to call from GUI thread)
     void uiSetPanelButton(int row, int bit, bool pressed);
-    void uiPressPanelButton(int row, int bit, int holdMs = 40);
+    void uiPressPanelButton(int row, int bit, int holdMs = 75);
     void uiQueueWheel(int steps);
     void uiSetPitchBendLever(float val);
     void uiSetModWheel(float val);

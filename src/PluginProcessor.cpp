@@ -189,16 +189,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmSx240Processor::create
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
     auto pctFmt = [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + " %"; };
+    auto pctParse = [](const juce::String& t) { return t.trim().getFloatValue() * 0.01f; };
 
     auto perfGrp = std::make_unique<juce::AudioProcessorParameterGroup>("perf", "Performance", "|");
     perfGrp->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "master_vol", 1 }, "Master Volume",
         juce::NormalisableRange<float>(0.0f, 1.25f, 0.01f), 0.85f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt).withValueFromStringFunction(pctParse)));
     perfGrp->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "lower_vol", 1 }, "Lower Volume",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.35f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt).withValueFromStringFunction(pctParse)));
     layout.add(std::move(perfGrp));
 
     auto oscGrp = std::make_unique<juce::AudioProcessorParameterGroup>("osc", "Oscillators", "|");
@@ -214,9 +215,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout OpenAmSx240Processor::create
             if (offset) return (v > 49 ? "+" : "") + juce::String(v - 49);
             return juce::String(v) + " / 99";
         };
-        auto attributes = juce::AudioParameterIntAttributes().withStringFromValueFunction(fmt);
-        if (offset)
-            attributes = attributes.withValueFromStringFunction([](const juce::String& t) { return t.removeCharacters("+").getIntValue() + 49; });
+        auto parse = [maxV = p.maxVal, offset](const juce::String& t) -> int {
+            const auto s = t.trim();
+            if (maxV == 1) {
+                if (s.equalsIgnoreCase("On") || s.equalsIgnoreCase("True") || s == "1") return 1;
+                if (s.equalsIgnoreCase("Off") || s.equalsIgnoreCase("False") || s == "0") return 0;
+                return s.getIntValue() != 0 ? 1 : 0;
+            }
+            if (offset) return std::clamp(s.removeCharacters("+").getIntValue() + 49, 0, maxV);
+            return std::clamp(s.upToFirstOccurrenceOf("/", false, false).trim().getIntValue(), 0, maxV);
+        };
+        auto attributes = juce::AudioParameterIntAttributes()
+                              .withStringFromValueFunction(fmt)
+                              .withValueFromStringFunction(parse);
         auto param = std::make_unique<juce::AudioParameterInt>(
             juce::ParameterID{ p.id, 1 }, p.name, 0, p.maxVal, p.defVal, attributes);
         if (std::strcmp(p.group, "osc") == 0) oscGrp->addChild(std::move(param));

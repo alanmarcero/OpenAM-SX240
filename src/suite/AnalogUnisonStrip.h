@@ -31,11 +31,19 @@ inline std::unique_ptr<juce::AudioProcessorParameterGroup> createAnalogUnisonPar
 
     grp->addChild(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{kParamUnisonModel, 1}, "Unison Model", 0, 2, 1,
-        juce::AudioParameterIntAttributes().withStringFromValueFunction([](int v, int) -> juce::String {
-            if (v <= 0) return "Classic";
-            if (v == 1) return "Analog 60%";
-            return "Analog Full";
-        })));
+        juce::AudioParameterIntAttributes()
+            .withStringFromValueFunction([](int v, int) -> juce::String {
+                if (v <= 0) return "Classic";
+                if (v == 1) return "Analog 60%";
+                return "Analog Full";
+            })
+            .withValueFromStringFunction([](const juce::String &t) -> int {
+                const auto s = t.trim();
+                if (s.equalsIgnoreCase("Classic")) return 0;
+                if (s.equalsIgnoreCase("Analog 60%") || s.equalsIgnoreCase("Analog 60")) return 1;
+                if (s.equalsIgnoreCase("Analog Full") || s.equalsIgnoreCase("Full")) return 2;
+                return s.getIntValue();
+            })));
 
     grp->addChild(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{kParamUnisonVoices, 1}, "Unison Voices", 2, 12, 4));
