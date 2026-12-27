@@ -66,17 +66,42 @@ jobs:
           run_bin test_analog_circuits
           run_bin test_presets
 
+      - name: Download pluginval (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v1.0.3/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive -Force pluginval.zip -DestinationPath pluginval
+
+      - name: Run pluginval (Windows, strictness 8)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vst3 = "build\OpenAMSX240_artefacts\Release\VST3\OpenAM-SX240.vst3"
+          if (-not (Test-Path $vst3)) { throw "Missing Release VST3 bundle: $vst3" }
+          $vst3Bins = @(Get-ChildItem "$vst3\Contents\x86_64-win\*.vst3" -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 })
+          if ($vst3Bins.Count -lt 1) { throw "Missing or empty VST3 binary under $vst3\Contents\x86_64-win\" }
+          .\pluginval\pluginval.exe --strictness-level 8 --validate-in-process --validate $vst3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Package Windows artifacts
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $v = (Get-Content VERSION -Raw).Trim()
+          $vst3 = "build\OpenAMSX240_artefacts\Release\VST3\OpenAM-SX240.vst3"
+          $exe = "build\OpenAMSX240_artefacts\Release\Standalone\OpenAM-SX240.exe"
+          $clap = "build\OpenAMSX240_artefacts\Release\CLAP\OpenAM-SX240.clap"
+          if (-not (Test-Path $vst3)) { throw "Missing Release VST3 bundle: $vst3" }
+          $vst3Bins = @(Get-ChildItem "$vst3\Contents\x86_64-win\*.vst3" -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 })
+          if ($vst3Bins.Count -lt 1) { throw "Missing or empty VST3 binary under $vst3\Contents\x86_64-win\" }
+          if (-not (Test-Path $exe)) { throw "Missing Release Standalone executable: $exe" }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/Standalone/OpenAM-SX240.exe" dist/
-          Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/VST3/OpenAM-SX240.vst3" dist/
-          if (Test-Path "build/OpenAMSX240_artefacts/Release/CLAP/OpenAM-SX240.clap") { Copy-Item -Recurse "build/OpenAMSX240_artefacts/Release/CLAP/OpenAM-SX240.clap" dist/ }
+          Copy-Item -Recurse $exe dist/
+          Copy-Item -Recurse $vst3 dist/
+          if (Test-Path $clap) { Copy-Item -Recurse $clap dist/ }
           Copy-Item README.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath "OpenAM-SX240-$v-${{ matrix.name }}.zip"
+          Compress-Archive -Path dist/* -DestinationPath "OpenAM-SX240-$v-${{ matrix.name }}.zip" -Force
 
       - name: Package macOS / Linux artifacts
         if: runner.os != 'Windows'

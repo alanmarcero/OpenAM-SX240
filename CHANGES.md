@@ -1,5 +1,10 @@
 # OpenAM-SX240 changes
 
+## 0.3.6
+- Raised polyphony to 24 voices by stacking 3 hardware-level `Sx240Board` + `AnalogEngine` boards (`3 x 8 = 24` voices) enabled by default, with least-busy / round-robin per-channel routing, exact `(channel, note) -> board` Note Off tracking, Mono/Poly-4/Dual/Split mode handling, and automatic idle sleep on Boards 1–2 to keep idle CPU and single-voice loudness identical to 1 board.
+- Excluded `python`/`python3*`/`pythonw` helper processes from writing `LastSessionState`.
+- Added strictness-8 Windows `pluginval` validation and explicit `Release\VST3\*.vst3` binary verification before validation and zip packaging in CI.
+
 ## 0.3.5
 - Wired the emulated 8031 `TAPE ENABLE` LED, removed the unused `FAST VIEW` LED slit, and decoded VFD quote and symbol characters accurately in hover readouts.
 - Direct value entry parses formatted parameter text, popup menus anchor to their target controls, and widened the `A>B` toolbar button.

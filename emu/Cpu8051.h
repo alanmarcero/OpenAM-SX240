@@ -58,6 +58,7 @@ public:
     uint64_t totalCycles() const { return totalCycles_; }
     bool hasRom() const { return romSize_ > 0; }
     size_t romSize() const { return romSize_; }
+    bool uartBusy() const noexcept { return rxHead_ != rxTail_ || rxActive_ || txActive_; }
 
     // Serialization for state save/restore
     struct State {

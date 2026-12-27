@@ -1,6 +1,6 @@
 # OpenAM-SX240
 
-Hardware-level emulator of the 1984 SX-240 8-voice programmable polyphonic analog synthesizer, packaged as a VST3, AU, CLAP, LV2, and Standalone instrument. It executes the original dual Intel P8031AH (MCS-51) Master and Slave firmware ROMs in lockstep at 12.000 MHz and drives a circuit-level model of the SYN-54 analog voice board and ST-17 triple-phase BBD ensemble directly from the Slave CPU's live 8253 PIT dividers, 48-channel sample-and-hold DAC, and hardware latches.
+Hardware-level emulator of the 1984 SX-240 programmable polyphonic analog synthesizer with 24-voice polyphony (3 stacked 8-voice hardware boards enabled by default), packaged as a VST3, AU, CLAP, LV2, and Standalone instrument. Each board executes the original dual Intel P8031AH (MCS-51) Master and Slave firmware ROMs in lockstep at 12.000 MHz and drives a circuit-level model of the SYN-54 analog voice board and ST-17 triple-phase BBD ensemble directly from the Slave CPU's live 8253 PIT dividers, 48-channel sample-and-hold DAC, and hardware latches.
 
 Unofficial hardware preservation project; independent software instrument.
 
@@ -37,7 +37,8 @@ OpenAM-SX240 ships with **Alan M Bank A** ([presets/Alan_M_SX240_Bank_A.syx](pre
 
 | Subsystem | Emulated hardware | Implementation details |
 |---|---|---|
-| Dual microcontrollers | 2x Intel P8031AH (MCS-51) @ 12.000 MHz (`emu/Cpu8051.h/.cpp`, `emu/Sx240Board.h/.cpp`) | Full 256-opcode cycle-accurate core, 128 B IRAM, bit-addressable SFRs, 2-level interrupts, Timers 0/1, and Mode 1 UART @ 31,250 bps (`TH1 = 0xFF`). Master (16 KB EPROM + 8 KB 6264 NVRAM) scans the 61-key matrix, 6x8 panel switches, Memory Protect switch, quadrature Data Entry wheel, and External Clock, drives the 8-char 16-seg VFD and LEDs, runs the 1,500-note polyphonic sequencer, handles MIDI In, and sends commands to Slave. Slave (8 KB EPROM + 2 KB SRAM) runs the 122.07 Hz LFO/modulation/portamento engine, digitizes Pitch Bend via 8-bit SAR ADC, programs 10x 8253 PITs, refreshes 48 S&H CVs, and drives MIDI Out. |
+| 24-voice stacked boards | 3x SX-240 boards (`3 x 8 = 24` voices, enabled by default) (`src/PluginProcessor.h/.cpp`) | Board 0 is primary (VFD, LEDs, front panel, NVRAM, MIDI Out/SysEx readback, sequencer/EXT CLOCK); Boards 1–2 mirror ROMs, patches, CCs, SysEx, pitch bend, mod wheel, Release Cancel, and panic, and route incoming MIDI notes least-busy / round-robin per channel (respecting Mono, Poly-4, Dual, and Split modes). Boards 1–2 sleep automatically when idle so single-voice loudness and <=8-voice CPU stay identical to 1 board. |
+| Dual microcontrollers | 2x Intel P8031AH (MCS-51) @ 12.000 MHz per board (`emu/Cpu8051.h/.cpp`, `emu/Sx240Board.h/.cpp`) | Full 256-opcode cycle-accurate core, 128 B IRAM, bit-addressable SFRs, 2-level interrupts, Timers 0/1, and Mode 1 UART @ 31,250 bps (`TH1 = 0xFF`). Master (16 KB EPROM + 8 KB 6264 NVRAM) scans the 61-key matrix, 6x8 panel switches, Memory Protect switch, quadrature Data Entry wheel, and External Clock, drives the 8-char 16-seg VFD and LEDs, runs the 1,500-note polyphonic sequencer, handles MIDI In, and sends commands to Slave. Slave (8 KB EPROM + 2 KB SRAM) runs the 122.07 Hz LFO/modulation/portamento engine, digitizes Pitch Bend via 8-bit SAR ADC, programs 10x 8253 PITs, refreshes 48 S&H CVs, and drives MIDI Out. |
 | Programmable timers | 10x Intel 8253 PITs (`0x1000..0x1027`, 30 counters) (`emu/Pit8253.h`) | Upper/Lower DCO footage prescalers (`/2`, `/4`, `/8`), 8x DCO-1 Mode 2 rate generators, 8x DCO-2 Mode 3 square generators, and 12x switched-capacitor ADSR clocks (Upper/Lower VCF and VCA A/D/R). |
 | DAC and control latches | 10-bit DAC + 6x CD4051 muxes (`0x2000..0x202F`) + latches `0x2030`, `0x2038`, `0x3000` | Latches all 48 S&H CVs live: DCO-1 slope, per-voice SSM2044 cutoff/KCV/bender, 3-group VCF/VCA/PW CVs, Upper/Lower mix/noise/HPF/VCA levels, Split/Dual routing, Ensemble sends, DCO-2 enables, and 8-bit voice gates. |
 | SYN-54 analog voice board | 8x DCO-1/DCO-2 + BRASS ring mod + 8x SSM2044 VCF + 16x ADSR + BA6110 VCA (`dsp/AnalogEngine.h/.cpp`, `dsp/Ssm2044Filter.h`) | Bowed-ramp DCO-1 (`3.99234 MHz` clock, 96-counts/oct slope DAC, PolyBLEP4 + PolyBLAMP2, analog comparator, CD4013 `/2` sub-osc), DCO-2 square + 2x-oversampled balanced CMOS BRASS ring modulator, 8x SSM2044 4-pole active-capacitor VCFs (2-iteration Newton-Raphson TPT at adaptive 2x/4x oversampling, 36.0 DAC counts/oct KCV, trimmed self-oscillation at Res 99), 16x switched-resistor ADSRs (`3.3 kOhm / 100 nF`, wrapping `0x0000 = 65536` for 21.6 s pads), ROHM BA6110 diode-linearized OTA VCAs, Upper/Lower ZDF OTA HPFs, and 2SC536 avalanche noise. |
@@ -69,7 +70,7 @@ Measured at 48 kHz unless noted:
 | ST-17 3x MN3009 + NE571 ensemble | -0.4 dB unity match, 0.11 dB L/R balance, -78.1 dBc clock-alias floor |
 | Multi-sample-rate invariance (44.1 / 48 / 88.2 / 96 kHz) | +/-0.05 cents SSM2044, +/-0.08 dB BBD, 158.4 ms EG decay |
 | All 48 factory patches (`factpres.syx`) | 48 / 48 OK: 0 silent, 0 clipping (`maxPeak = 0.916`), 0 DC/NaN |
-| Full-load CPU (Dual 8031 + 8 voices + BBD @ 48 kHz) | ~12% single-core (`8.3x` realtime; 8.0% analog DSP, 1.8% idle) |
+| Single-board CPU (Dual 8031 + 8 voices + BBD @ 48 kHz; Boards 1–2 sleep when idle) | ~12% single-core (`8.3x` realtime; 8.0% analog DSP, 1.8% idle) |
 
 ## Building from source
 

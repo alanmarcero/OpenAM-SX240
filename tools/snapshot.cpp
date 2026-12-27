@@ -544,8 +544,12 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         check(suite::LastSessionState::isPluginHelperProcessName("auvaltool")
                   && suite::LastSessionState::isPluginHelperProcessName("pluginval")
                   && suite::LastSessionState::isPluginHelperProcessName("vst3plugintesthost")
+                  && suite::LastSessionState::isPluginHelperProcessName("python")
+                  && suite::LastSessionState::isPluginHelperProcessName("python3")
+                  && suite::LastSessionState::isPluginHelperProcessName("python3.12")
+                  && suite::LastSessionState::isPluginHelperProcessName("pythonw")
                   && !suite::LastSessionState::isPluginHelperProcessName("reaper"),
-              "Regression: auval, pluginval and the VST3 test host do not write the last session");
+              "Regression: auval, pluginval, VST3 test host, and python helpers do not write the last session");
     }
 
     {
@@ -822,11 +826,11 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         // Four seconds outlast the release of the startup patch.
         const auto expectSilentAfter = [&](OpenAmSx240Processor& p, int blockSize, const char* name) {
             const float peak = render(p, blockSize, 48000 * 4, {});
-            const int voices = p.getUiSnapshot().activeVoices;
-            if (peak >= 1.0e-4f || voices != 0) {
-                std::printf("  %s: block=%d tail peak=%.6f voices=0x%02X\n", name, blockSize, double(peak), voices);
+            const uint32_t voices = p.getUiSnapshot().activeVoices;
+            if (peak >= 1.0e-4f || voices != 0u) {
+                std::printf("  %s: block=%d tail peak=%.6f voices=0x%06X\n", name, blockSize, double(peak), voices);
             }
-            check(peak < 1.0e-4f && voices == 0, name);
+            check(peak < 1.0e-4f && voices == 0u, name);
         };
         const auto expectSilent = [&](const char* name, int blockSize, const Events& events) {
             const auto p = makeProcessor(blockSize);
@@ -999,6 +1003,113 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         }
     }
 
+    // 9. 24-voice (3x stacked board) routing, per-(channel, note) ownership, Mono guard, and idle sleep
+    {
+        auto p24 = std::make_unique<OpenAmSx240Processor>();
+        p24->setPlayConfigDetails(0, 2, 48000.0, 512);
+        p24->prepareToPlay(48000.0, 512);
+        juce::AudioBuffer<float> buf(2, 512);
+        const auto pump = [&](int blocks, juce::MidiBuffer* firstMidi = nullptr) {
+            float maxPk = 0.0f;
+            for (int b = 0; b < blocks; ++b) {
+                buf.clear();
+                juce::MidiBuffer m;
+                if (b == 0 && firstMidi != nullptr) m = *firstMidi;
+                p24->processBlock(buf, m);
+                maxPk = std::max(maxPk, buf.getMagnitude(0, 512));
+            }
+            return maxPk;
+        };
+
+        // Startup patch A-1 (BA01A101) is Mono (0x3B == 0x09): all notes stay on Board 0 and extra boards sleep.
+        juce::MidiBuffer monoChord;
+        for (int n = 48; n < 58; ++n) monoChord.addEvent(juce::MidiMessage::noteOn(1, n, uint8_t(100)), 0);
+        pump(4, &monoChord);
+        bool monoAllBoard0 = !p24->isBoardAwakeForTesting(1) && !p24->isBoardAwakeForTesting(2);
+        for (int n = 48; n < 58; ++n) {
+            if (p24->noteBoardOwnerForTesting(0, n) != 0) monoAllBoard0 = false;
+        }
+        check(monoAllBoard0, "24-voice: Mono patch routes all notes to Board 0 and keeps Boards 1-2 asleep");
+        p24->allNotesOff();
+        pump(4);
+
+        // Load Poly-8 slot 28 (D-5 SY01A403: fast attack/release, high sustain) into active slot 0.
+        const auto& banks = p24->patchManager().banks();
+        const bool loadedPoly = !banks.empty() && banks[0].patches.size() > 28
+                             && p24->loadPatchRecord(banks[0].patches[28]);
+        check(loadedPoly, "24-voice: loaded Poly-8 patch SY01A403 for 3-board routing test");
+        pump(20);
+
+        // Single-voice play keeps Boards 1-2 asleep (idle CPU and single-voice loudness parity).
+        juce::MidiBuffer singleOn, singleOff;
+        singleOn.addEvent(juce::MidiMessage::noteOn(1, 60, uint8_t(100)), 0);
+        singleOff.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+        const float singlePk = pump(10, &singleOn);
+        check(p24->noteBoardOwnerForTesting(0, 60) == 0
+              && !p24->isBoardAwakeForTesting(1) && !p24->isBoardAwakeForTesting(2)
+              && (!p24->getUiSnapshot().romsLoaded || singlePk > 0.01f),
+              "24-voice: single note plays on Board 0 while Boards 1-2 stay asleep");
+        pump(16, &singleOff);
+
+        // 24 simultaneous Note Ons distribute 8 + 8 + 8 across Boards 0, 1, 2.
+        juce::MidiBuffer chord24;
+        for (int n = 48; n < 72; ++n) chord24.addEvent(juce::MidiMessage::noteOn(1, n, uint8_t(100)), 0);
+        const float chordPk = pump(20, &chord24);
+        bool ownersOk = p24->isBoardAwakeForTesting(0)
+                     && p24->isBoardAwakeForTesting(1)
+                     && p24->isBoardAwakeForTesting(2);
+        for (int n = 48; n < 72; ++n) {
+            if (p24->noteBoardOwnerForTesting(0, n) != (n - 48) / 8) ownersOk = false;
+        }
+        const uint32_t active24 = p24->getUiSnapshot().activeVoices;
+        check(ownersOk, "24-voice: 24 simultaneous Note Ons route 8+8+8 across Boards 0, 1, 2");
+        if (p24->getUiSnapshot().romsLoaded) {
+            check(active24 == 0xFFFFFFu && chordPk > 0.02f && std::isfinite(chordPk),
+                  "24-voice: all 24 hardware voices gate and sound simultaneously across 3 stacked boards");
+        }
+
+        // Release ONLY Board 1's 8 notes: Board 1 sleeps while Boards 0 and 2 keep their 16 voices held.
+        juce::MidiBuffer offBoard1;
+        for (int n = 56; n < 64; ++n) offBoard1.addEvent(juce::MidiMessage::noteOff(1, n), 0);
+        pump(26, &offBoard1);
+        bool board1ReleasedOnly = !p24->isBoardAwakeForTesting(1)
+                               && p24->isBoardAwakeForTesting(2);
+        for (int n = 48; n < 56; ++n) if (p24->noteBoardOwnerForTesting(0, n) != 0) board1ReleasedOnly = false;
+        for (int n = 56; n < 64; ++n) if (p24->noteBoardOwnerForTesting(0, n) != -1) board1ReleasedOnly = false;
+        for (int n = 64; n < 72; ++n) if (p24->noteBoardOwnerForTesting(0, n) != 2) board1ReleasedOnly = false;
+        check(board1ReleasedOnly, "24-voice: Note Off hits exact owning board and sleeps idle Board 1");
+        if (p24->getUiSnapshot().romsLoaded) {
+            check(p24->getUiSnapshot().activeVoices == 0xFF00FFu,
+                  "24-voice: Boards 0 and 2 retain all 16 voices after Board 1 releases");
+        }
+
+        // Release remaining 16 notes: all 24 voices silence and Boards 1-2 return to sleep.
+        juce::MidiBuffer offRest;
+        for (int n = 48; n < 56; ++n) offRest.addEvent(juce::MidiMessage::noteOff(1, n), 0);
+        for (int n = 64; n < 72; ++n) offRest.addEvent(juce::MidiMessage::noteOff(1, n), 0);
+        pump(30, &offRest);
+        check(p24->getUiSnapshot().activeVoices == 0u
+              && !p24->isBoardAwakeForTesting(1)
+              && !p24->isBoardAwakeForTesting(2),
+              "24-voice: releasing all 24 notes silences every voice and puts Boards 1-2 back to sleep");
+
+        // Multi-channel ownership: same note on ch 1 and ch 2 tracks independently without cross-releasing.
+        juce::MidiBuffer chFill, ch1Off, ch2Off;
+        for (int n = 48; n < 56; ++n) chFill.addEvent(juce::MidiMessage::noteOn(1, n, uint8_t(100)), 0);
+        chFill.addEvent(juce::MidiMessage::noteOn(2, 48, uint8_t(100)), 0);
+        pump(4, &chFill);
+        const int ownerCh1 = p24->noteBoardOwnerForTesting(0, 48);
+        const int ownerCh2 = p24->noteBoardOwnerForTesting(1, 48);
+        ch1Off.addEvent(juce::MidiMessage::noteOff(1, 48), 0);
+        pump(2, &ch1Off);
+        const bool ch1ReleasedOnly = (ownerCh1 == 0 && ownerCh2 == 1
+                                   && p24->noteBoardOwnerForTesting(0, 48) == -1
+                                   && p24->noteBoardOwnerForTesting(1, 48) == 1);
+        check(ch1ReleasedOnly, "24-voice: (channel, note) ownership isolates Note Off per MIDI channel");
+        p24->allNotesOff();
+        pump(4);
+    }
+
     std::printf("SX240 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
     return fails;
 }
@@ -1060,7 +1171,7 @@ int main(int argc, char** argv) {
 
         const auto snap = overrideSnap.has_value() ? *overrideSnap : proc.getUiSnapshot();
         const float peak = buf.getMagnitude(0, 512);
-        std::printf("Snapshot [%s]: VFD='%s' activeParam=%d voices=0x%02X peak=%.4f liveRoms=%d\n",
+        std::printf("Snapshot [%s]: VFD='%s' activeParam=%d voices=0x%06X peak=%.4f liveRoms=%d\n",
                     path.toRawUTF8(), snap.vfdAscii.c_str(), snap.activeParamIdx, snap.activeVoices,
                     peak, hasLiveRoms ? 1 : 0);
 

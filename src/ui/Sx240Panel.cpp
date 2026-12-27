@@ -1320,8 +1320,9 @@ void Sx240Panel::paintUtilityStrip(juce::Graphics& g) {
     g.setColour(juce::Colour(0xFF8E98A2));
     g.setFont(juce::FontOptions(6.2f, juce::Font::bold));
     g.drawText("VOICE", voiceLedsRect_.withWidth(36.0f).toNearestInt(), juce::Justification::centredLeft, false);
+    const uint32_t foldedVoices = snap_.activeVoices | (snap_.activeVoices >> 8) | (snap_.activeVoices >> 16);
     for (int i = 0; i < 8; ++i) {
-        const bool on = (snap_.activeVoices & (1u << i)) != 0;
+        const bool on = (foldedVoices & (1u << i)) != 0;
         const auto p = voiceLedPoint(voiceLedsRect_, i);
         paintLed(g, p, 3.1f, on, juce::Colour(kLedGreen));
     }
@@ -1375,8 +1376,9 @@ void Sx240Panel::paintEmitters(juce::Graphics& g) const {
     const bool lowerEdit = (snap_.panel.panelLeds[1] & 0x80) != 0;
     VfdDisplay::paint(g, vfdRect_, snap_.panel.vfdHi, snap_.panel.vfdLo, snap_.romsLoaded, lowerEdit, true);
 
+    const uint32_t foldedVoices = snap_.activeVoices | (snap_.activeVoices >> 8) | (snap_.activeVoices >> 16);
     for (int i = 0; i < 8; ++i) {
-        if ((snap_.activeVoices & (1u << i)) == 0) continue;
+        if ((foldedVoices & (1u << i)) == 0) continue;
         const auto p = voiceLedPoint(voiceLedsRect_, i);
         g.setColour(juce::Colour(kLedGreen));
         g.fillEllipse(p.x - 2.6f, p.y - 2.6f, 5.2f, 5.2f);

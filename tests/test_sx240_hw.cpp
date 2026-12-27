@@ -305,6 +305,35 @@ int main() {
           && afterVb.inhStrobeCount == 0,
           "MachineSnapshot guarded CC 123=0 preserves prior CC nvram_[0x10] and resets inhStrobeCount");
 
+    // Verify cloning a MachineSnapshot from an 8-voice-busy board into an auxiliary board frees all 8 voices cleanly
+    {
+        for (uint8_t n = 48; n < 56; ++n) {
+            const uint8_t onMsg[3] = { 0x90, n, 100 };
+            board.sendMidiMessage(onMsg, 3);
+        }
+        const bool uartQueued = board.hasPendingUart();
+        board.stepMicroseconds(120000);
+        const uint8_t srcGates = board.gateLatch();
+        const auto busySnap = board.saveSnapshot();
+        restoredBoard.loadSnapshot(busySnap);
+        const uint8_t clonedClear = restoredBoard.gateLatch();
+        const uint8_t freshNote[3] = { 0x90, 72, 100 };
+        restoredBoard.sendMidiMessage(freshNote, 3);
+        restoredBoard.stepMicroseconds(60000);
+        const uint8_t clonedGated = restoredBoard.gateLatch();
+        const uint8_t freshOff[3] = { 0x80, 72, 0 };
+        restoredBoard.sendMidiMessage(freshOff, 3);
+        restoredBoard.stepMicroseconds(80000);
+        for (uint8_t n = 48; n < 56; ++n) {
+            const uint8_t offMsg[3] = { 0x80, n, 0 };
+            board.sendMidiMessage(offMsg, 3);
+        }
+        board.stepMicroseconds(100000);
+        check(uartQueued && srcGates == 0xFFu && clonedClear == 0u && clonedGated != 0u
+              && restoredBoard.gateLatch() == 0u,
+              "Auxiliary board cloned from an 8-voice-busy board clears all gates and plays fresh notes cleanly");
+    }
+
     // Verify CC 64 = 0 clamps release vs CC 64 = 127 restores on SLOSTRNG (A-4) & clearMidiHeldNotes
     {
         board.sendMidiMessage(notesOff, sizeof(notesOff));

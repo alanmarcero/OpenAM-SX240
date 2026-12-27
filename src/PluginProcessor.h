@@ -18,6 +18,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -26,13 +27,17 @@ class OpenAmSx240Processor : public juce::AudioProcessor,
                              private juce::AudioProcessorValueTreeState::Listener,
                              private juce::Timer {
 public:
+    static constexpr int kBoardCount = 3;
+    static constexpr int kVoicesPerBoard = 8;
+    static constexpr int kTotalVoices = kBoardCount * kVoicesPerBoard;
+
     enum class FirmwareVariant { Tauntek = 0, Stock = 1 };
 
     struct UiSnapshot {
         sx240::PanelHardwareState panel{};
         std::string vfdAscii = "NO ROM  ";
         int activeParamIdx = -1;
-        uint8_t activeVoices = 0;
+        uint32_t activeVoices = 0;
         uint8_t lowerVoiceMask = 0;
         std::array<float, 8> voiceEnvs{};
         std::array<float, 128> scopeL{};
@@ -122,6 +127,8 @@ public:
     void markSessionStateDirty() noexcept { lastSession_.markDirty(); }
     suite::LastSessionState& lastSessionForTesting() noexcept { return lastSession_; }
     size_t pendingCcQueueSizeForTesting() const;
+    bool isBoardAwakeForTesting(int boardIndex) const;
+    int noteBoardOwnerForTesting(int ch0to15, int note0to127) const;
 
     // Suite integration API
     MidiCcMapping& midiCc() { return midiCc_; }
@@ -200,7 +207,7 @@ private:
         sx240::PanelHardwareState panel{};
         char vfdAscii[16]{};
         int activeParamIdx = -1;
-        uint8_t activeVoices = 0;
+        uint32_t activeVoices = 0;
         uint8_t lowerVoiceMask = 0;
         std::array<float, 8> voiceEnvs{};
         std::array<float, 128> scopeL{};
@@ -243,6 +250,17 @@ private:
 
     struct QueuedCc { uint8_t status = 0xB0; uint8_t cc = 0; uint8_t val = 0; };
     struct ButtonStep { int row = 0; int bit = 0; int holdUs = 0; int gapUs = 0; };
+    struct MirroredSoundState {
+        std::array<uint8_t, 70> upper{};
+        std::array<uint8_t, 70> lower{};
+        uint8_t modeByte = 0;
+        uint8_t masterTune = 49;
+        uint8_t panelLeds1 = 0;
+        uint8_t panelLeds2 = 0;
+        uint8_t midiChannel = 0;
+        bool omniOff = false;
+        bool valid = false;
+    };
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
@@ -266,6 +284,13 @@ private:
     void pumpDeferredActionsLocked(int stepUs, bool turboMidi);
     void handleMidiMessageLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt);
     void emitOutgoingMidi(juce::MidiBuffer& midiMessages);
+    void syncExtraBoardsFromPrimaryLocked(bool reloadRoms);
+    void sendMidiToAwakeExtraBoardsLocked(const uint8_t* data, size_t len, bool markAsleepDirty = true);
+    int chooseBoardForNoteLocked(int ch, int note);
+    void wakeExtraBoardLocked(int boardIdx);
+    void sendNoteOffToOwnerLocked(int ch, int note, uint8_t statusByte, uint8_t relVel);
+    void syncLiveBoard0EditsLocked();
+    void updateExtraBoardSleepLocked(int numSamples);
     void publishUiSnapshotLocked();
     bool loadSinglePatchFromSysexBank(const uint8_t* data, size_t size, int slotIndex);
     juce::MemoryBlock capturePatchStateBlock();
@@ -276,6 +301,11 @@ private:
     mutable std::mutex boardMutex_;
     sx240::Sx240Board board_;
     sx240::AnalogEngine analog_;
+    std::array<std::unique_ptr<sx240::Sx240Board>, kBoardCount - 1> extraBoards_;
+    std::array<std::unique_ptr<sx240::AnalogEngine>, kBoardCount - 1> extraAnalogs_;
+    std::array<sx240::Sx240Board*, kBoardCount> boards_{};
+    std::array<sx240::AnalogEngine*, kBoardCount> analogs_{};
+    std::unique_ptr<sx240::Sx240Board::MachineSnapshot> scratchSnap_;
 
     std::vector<uint8_t> tauntekMasterRom_;
     std::vector<uint8_t> stockMasterRom_;
@@ -305,6 +335,7 @@ private:
     size_t btnSeqHead_ = 0, btnSeqTail_ = 0, btnSeqCount_ = 0;
     int seqWaitUs_ = 0;
     bool seqHolding_ = false;
+    bool seqMirrorExtra_ = false;
     int seqCurRow_ = -1, seqCurBit_ = -1;
 
     static constexpr size_t kDeferredMidiCap = 512;
@@ -333,7 +364,19 @@ private:
     std::array<bool, 61> uiKeys_{};
     std::array<bool, 61> midiKeys_{};
     std::array<int8_t, 16 * 128> activeMappedNote_{};
+    std::array<int8_t, 16 * 128> noteBoardOwner_{};
+    std::array<uint8_t, 16 * 128> noteRefCount_{};
     std::array<uint8_t, 61> midiKeyCount_{};
+    std::array<int, kBoardCount> boardHeldCount_{};
+    std::array<bool, kBoardCount> boardAwake_{ true, false, false };
+    std::array<bool, kBoardCount> boardSyncDirty_{ false, false, false };
+    std::array<int, kBoardCount> boardKeepAwakeSamples_{};
+    std::array<int, kBoardCount> boardTailSamples_{};
+    std::array<float, kBoardCount> boardBlockPeak_{};
+    std::array<int, 16> channelRrCursor_{};
+    std::array<uint8_t, 16> lastCc64_{};
+    std::array<uint16_t, 16> lastMidiPitchBend_{};
+    MirroredSoundState mirroredSound_{};
     std::array<float, 128> scopeL_{};
     std::array<float, 128> scopeR_{};
     int scopePos_ = 0;

@@ -608,7 +608,8 @@ void OpenAmSx240Editor::timerCallback() {
     suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
     suiteToolbar_->setZoomPercent(juce::roundToInt(100.0f * float(getWidth()) / float(sx240ui::Sx240Panel::kLogicalW)));
     int activeVoices = 0;
-    for (int v = 0; v < 8; ++v) if (s.activeVoices & (1u << v)) ++activeVoices;
+    for (int v = 0; v < OpenAmSx240Processor::kTotalVoices; ++v)
+        if (s.activeVoices & (1u << v)) ++activeVoices;
     suiteToolbar_->updateTelemetry(s.peakL, s.peakR, s.limiterGrDb, s.clipped, activeVoices, s.cpuLoadPct);
 }
 

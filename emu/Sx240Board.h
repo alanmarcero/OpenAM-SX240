@@ -179,6 +179,8 @@ public:
 
     // Inspection
     bool isReady() const { return master_.hasRom() && slave_.hasRom(); }
+    bool hasPendingUart() const noexcept { return master_.uartBusy() || slave_.uartBusy(); }
+    uint8_t gateLatch() const noexcept { return gateLatch_; }
     const Cpu8051& masterCpu() const { return master_; }
     const Cpu8051& slaveCpu() const { return slave_; }
     uint8_t slaveRam(uint16_t addr) const { return slaveRam_[addr & 0x7FF]; }
