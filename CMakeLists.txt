@@ -154,6 +154,7 @@ if(SX240_BUILD_PLUGIN)
             JUCE_REPORT_APP_USAGE=0
             JUCE_STANDALONE_APPLICATION=1
             JucePlugin_Build_Standalone=0
+            JucePlugin_VersionString="${SX240_VERSION}"
             JUCE_MODAL_LOOPS_PERMITTED=1)
         target_link_libraries(OpenAmSx240Shot PRIVATE
             sx240_core

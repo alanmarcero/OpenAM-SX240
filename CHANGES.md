@@ -1,5 +1,8 @@
 # OpenAM-SX240 changes
 
+## 0.3.7
+- Displayed the plugin version (`v0.3.7`) in the bottom-right corner of the hover bar, clear of hover text and the resize grip.
+
 ## 0.3.6
 - Raised polyphony to 24 voices by stacking 3 hardware-level `Sx240Board` + `AnalogEngine` boards (`3 x 8 = 24` voices) enabled by default, with least-busy / round-robin per-channel routing, exact `(channel, note) -> board` Note Off tracking, Mono/Poly-4/Dual/Split mode handling, and automatic idle sleep on Boards 1–2 to keep idle CPU and single-voice loudness identical to 1 board.
 - Excluded `python`/`python3*`/`pythonw` helper processes from writing `LastSessionState`.

@@ -798,6 +798,30 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
                 std::printf("  A>B label needs %.1f px, button has %d px\n", double(need), room);
             check(need <= float(room), "Toolbar: the A>B label fits its button in the Windows default font");
         }
+
+        suite::HoverInfoBar hoverBar;
+        hoverBar.setSize(sx240ui::Sx240Panel::kLogicalW, OpenAmSx240Editor::kHoverH);
+        const juce::String expectedVersion = juce::String("v") + JucePlugin_VersionString;
+        check(hoverBar.versionText() == expectedVersion, "HoverInfoBar defaults to plugin version text");
+        const auto hasNonBgPixels = [&](int xStart, int xEnd) {
+            juce::Image img(juce::Image::ARGB, hoverBar.getWidth(), hoverBar.getHeight(), true);
+            {
+                juce::Graphics g(img);
+                hoverBar.paintEntireComponent(g, false);
+            }
+            const auto bg = suite::ToolbarTheme{}.bg;
+            for (int y = 2; y < hoverBar.getHeight() - 2; ++y)
+                for (int x = xStart; x < xEnd; ++x)
+                    if (img.getPixelAt(x, y) != bg) return true;
+            return false;
+        };
+        const int w = hoverBar.getWidth();
+        const bool paintedVersion = hasNonBgPixels(w - 72, w - 26);
+        const bool gripClear = !hasNonBgPixels(w - 18, w);
+        hoverBar.setVersionText({});
+        const bool clearedVersion = !hasNonBgPixels(w - 72, w - 26);
+        check(paintedVersion && gripClear && clearedVersion,
+              "HoverInfoBar renders version text clear of the resize grip and clears when empty");
     }
 
     // 7. Stuck notes: once every note is released and the release has ended, no voice may sound.
