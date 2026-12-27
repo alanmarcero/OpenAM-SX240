@@ -7,6 +7,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
 #include <memory>
 
 namespace {
@@ -285,12 +288,12 @@ OpenAmSx240Processor::OpenAmSx240Processor()
     apvts_.addParameterListener("lower_vol", this);
     ccRtEntries_[0] = midiCc_.findEntry("master_vol");
     ccRtEntries_[1] = midiCc_.findEntry("lower_vol");
-    lastRtParams_[0] = apvts_.getRawParameterValue("master_vol")->load();
-    lastRtParams_[1] = apvts_.getRawParameterValue("lower_vol")->load();
+    lastRtParams_[0].store(apvts_.getRawParameterValue("master_vol")->load(), std::memory_order_relaxed);
+    lastRtParams_[1].store(apvts_.getRawParameterValue("lower_vol")->load(), std::memory_order_relaxed);
     for (size_t i = 0; i < kNumCcParams; ++i) {
         apvts_.addParameterListener(kCcParams[i].id, this);
         ccRtEntries_[2 + i] = midiCc_.findEntry(kCcParams[i].id);
-        lastRtParams_[2 + i] = apvts_.getRawParameterValue(kCcParams[i].id)->load();
+        lastRtParams_[2 + i].store(apvts_.getRawParameterValue(kCcParams[i].id)->load(), std::memory_order_relaxed);
     }
     for (const char* uid : kUnisonParamIds) {
         apvts_.addParameterListener(uid, this);
@@ -345,25 +348,18 @@ void OpenAmSx240Processor::timerCallback() {
 
             auto suppress = lastSession_.suppressMarkingDirty();
             restoringState_.store(true, std::memory_order_release);
-            std::vector<std::pair<size_t, float>> synced;
-            synced.reserve(kNumCcParams);
             for (size_t i = 0; i < kNumCcParams; ++i) {
                 const auto& def = kCcParams[i];
                 if (midiCc_.isLocked(def.id)) continue;
                 const int nextVal = readCcParamFromPatch(def, ap.upper);
                 const int prevVal = firstSync ? -1 : readCcParamFromPatch(def, prevUpper);
                 if (!firstSync && nextVal == prevVal) continue;
+                lastRtParams_[2 + i].store(float(nextVal), std::memory_order_relaxed);
                 if (auto* p = apvts_.getParameter(def.id)) {
                     const int cur = int(std::lround(p->convertFrom0to1(p->getValue())));
                     if (cur != nextVal)
                         p->setValueNotifyingHost(p->convertTo0to1(float(nextVal)));
                 }
-                synced.emplace_back(i, float(nextVal));
-            }
-            if (!synced.empty()) {
-                std::lock_guard<std::mutex> lk(boardMutex_);
-                for (const auto& [idx, val] : synced)
-                    lastRtParams_[2 + idx] = val;
             }
             restoringState_.store(false, std::memory_order_release);
         }
@@ -690,14 +686,16 @@ void OpenAmSx240Processor::performAllNotesOffLocked(bool silenceAudio, bool rest
 }
 
 void OpenAmSx240Processor::refreshLastRtParamsLocked() {
-    lastRtParams_[0] = MidiCcMapping::valueForEntry(ccRtEntries_[0]);
-    lastRtParams_[1] = MidiCcMapping::valueForEntry(ccRtEntries_[1]);
+    const float mv = MidiCcMapping::valueForEntry(ccRtEntries_[0]);
+    const float lv = MidiCcMapping::valueForEntry(ccRtEntries_[1]);
+    lastRtParams_[0].store(mv, std::memory_order_relaxed);
+    lastRtParams_[1].store(lv, std::memory_order_relaxed);
     for (auto* an : analogs_) {
-        an->setMasterVolume(lastRtParams_[0]);
-        an->setLowerVolume(lastRtParams_[1]);
+        an->setMasterVolume(mv);
+        an->setLowerVolume(lv);
     }
     for (size_t i = 0; i < kNumCcParams; ++i) {
-        lastRtParams_[2 + i] = MidiCcMapping::valueForEntry(ccRtEntries_[2 + i]);
+        lastRtParams_[2 + i].store(MidiCcMapping::valueForEntry(ccRtEntries_[2 + i]), std::memory_order_relaxed);
     }
 }
 
@@ -866,13 +864,13 @@ void OpenAmSx240Processor::drainUiCommandsLocked() {
 
 void OpenAmSx240Processor::syncChangedApvtsRtLocked() {
     const float mv = MidiCcMapping::valueForEntry(ccRtEntries_[0]);
-    if (std::fabs(mv - lastRtParams_[0]) > 1e-5f) {
-        lastRtParams_[0] = mv;
+    if (std::fabs(mv - lastRtParams_[0].load(std::memory_order_relaxed)) > 1e-5f) {
+        lastRtParams_[0].store(mv, std::memory_order_relaxed);
         for (auto* an : analogs_) an->setMasterVolume(mv);
     }
     const float lv = MidiCcMapping::valueForEntry(ccRtEntries_[1]);
-    if (std::fabs(lv - lastRtParams_[1]) > 1e-5f) {
-        lastRtParams_[1] = lv;
+    if (std::fabs(lv - lastRtParams_[1].load(std::memory_order_relaxed)) > 1e-5f) {
+        lastRtParams_[1].store(lv, std::memory_order_relaxed);
         for (auto* an : analogs_) an->setLowerVolume(lv);
     }
     const uint8_t ch = board_.activeMidiChannel();
@@ -883,8 +881,8 @@ void OpenAmSx240Processor::syncChangedApvtsRtLocked() {
     bool nvramDirty = false;
     for (size_t i = 0; i < kNumCcParams; ++i) {
         const float v = MidiCcMapping::valueForEntry(ccRtEntries_[2 + i]);
-        if (std::fabs(v - lastRtParams_[2 + i]) > 0.25f) {
-            lastRtParams_[2 + i] = v;
+        if (std::fabs(v - lastRtParams_[2 + i].load(std::memory_order_relaxed)) > 0.25f) {
+            lastRtParams_[2 + i].store(v, std::memory_order_relaxed);
             if (useDirectNvram) {
                 if (!nvramDirty) {
                     board_.getActivePatchBuffers(upper, lower, modeByte);
@@ -1562,6 +1560,21 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
 
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
+    int retry = 0;
+    while (!lock.owns_lock() && retry < 8) {
+        int spin = 0;
+        while (spin < 64) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+            _mm_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+            __asm__ __volatile__("yield" ::: "memory");
+#endif
+            ++spin;
+        }
+        if (lock.try_lock())
+            break;
+        ++retry;
+    }
     if (!lock.owns_lock()) {
         deferMidiBuffer(midiMessages);
         midiMessages.clear();
@@ -1768,8 +1781,12 @@ void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
     bool memProtect = true;
     bool clkSync = false;
     std::string tauntekPath, stockPath, slavePath;
+    tauntekPath.reserve(256);
+    stockPath.reserve(256);
+    slavePath.reserve(256);
     std::array<uint8_t, 8192> nv{};
-    std::unique_ptr<sx240::Sx240Board::MachineSnapshot> snap;
+    auto snap = std::make_unique<sx240::Sx240Board::MachineSnapshot>();
+    bool hasSnap = false;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         drainUiCommandsLocked();
@@ -1793,8 +1810,9 @@ void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
         stockPath = stockRomPath_;
         slavePath = slaveRomPath_;
         nv = board_.nvram();
-        if (board_.isReady()) {
-            snap = std::make_unique<sx240::Sx240Board::MachineSnapshot>(board_.saveSnapshot());
+        hasSnap = board_.isReady();
+        if (hasSnap) {
+            *snap = board_.saveSnapshot();
         }
     }
 
@@ -1806,7 +1824,7 @@ void OpenAmSx240Processor::getStateInformation(juce::MemoryBlock& destData) {
     root.setProperty("stockRomPath", juce::String(stockPath), nullptr);
     root.setProperty("slaveRomPath", juce::String(slavePath), nullptr);
     root.setProperty("nvramB64", juce::Base64::toBase64(nv.data(), nv.size()), nullptr);
-    if (snap) {
+    if (hasSnap) {
         root.setProperty("machineSnapB64", juce::Base64::toBase64(snap.get(), sizeof(*snap)), nullptr);
     }
 

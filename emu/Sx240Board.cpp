@@ -248,6 +248,8 @@ void Sx240Board::wireBuses() {
     };
 
     master_.setBus(masterBus);
+    // Bypass std::function for side-effect-free NVRAM while preserving patch-name revision tracking on 0x0100..0x0E1F writes.
+    master_.setFastXram(nvram_.data(), 0x0000u, static_cast<uint16_t>(nvram_.size()), 0x0100u, 0x0E20u);
 
     // ======================== SLAVE 8031 BUS ========================
     Cpu8051::Bus slaveBus;
@@ -319,6 +321,7 @@ void Sx240Board::wireBuses() {
     };
 
     slave_.setBus(slaveBus);
+    slave_.setFastXram(slaveRam_.data(), 0x0000u, static_cast<uint16_t>(slaveRam_.size()));
 }
 
 bool Sx240Board::readEpromFile(const std::string& path, size_t expectedSize, std::vector<uint8_t>& out) {

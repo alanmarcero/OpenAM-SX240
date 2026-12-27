@@ -47,7 +47,12 @@ jobs:
             libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxrender-dev \
             libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
 
-      - name: Configure
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build -T ClangCL -DCMAKE_BUILD_TYPE=Release -DSX240_BUILD_PLUGIN=ON -DSX240_SNAPSHOT=OFF
+
+      - name: Configure (macOS / Linux)
+        if: runner.os != 'Windows'
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DSX240_BUILD_PLUGIN=ON -DSX240_SNAPSHOT=OFF
 
       - name: Build VST3 / AU / LV2 / CLAP / Standalone

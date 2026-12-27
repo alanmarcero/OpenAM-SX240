@@ -385,7 +385,7 @@ private:
     float lastPeakR_ = 0.0f;
     float lastCpuPct_ = 0.0f;
 
-    std::array<float, 28> lastRtParams_{};
+    std::array<std::atomic<float>, 28> lastRtParams_{};
     std::array<const MidiCcMapping::Entry*, 28> ccRtEntries_{};
     uint64_t lastUndoHash_ = 0;
     int lastObservedHwProg_ = -1;

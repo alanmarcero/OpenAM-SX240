@@ -207,10 +207,19 @@ void Cpu8051::writeBit(uint8_t bitAddr, bool val) {
 }
 
 uint8_t Cpu8051::readXram(uint16_t addr) {
-    return bus_.readXram ? bus_.readXram(addr) : 0xFF;
+    if (fastXram_ != nullptr && addr >= fastXramBase_ && uint32_t(addr - fastXramBase_) < fastXramSize_)
+        return fastXram_[addr - fastXramBase_];
+    if (!bus_.readXram)
+        return 0xFF;
+    return bus_.readXram(addr);
 }
 
 void Cpu8051::writeXram(uint16_t addr, uint8_t val) {
+    if (fastXram_ != nullptr && addr >= fastXramBase_ && uint32_t(addr - fastXramBase_) < fastXramSize_
+        && !(addr >= fastWriteSkipBegin_ && addr < fastWriteSkipEnd_)) {
+        fastXram_[addr - fastXramBase_] = val;
+        return;
+    }
     if (bus_.writeXram) bus_.writeXram(addr, val);
 }
 

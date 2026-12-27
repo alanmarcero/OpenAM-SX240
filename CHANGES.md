@@ -1,5 +1,8 @@
 # OpenAM-SX240 changes
 
+## 0.3.8
+- Switched Windows builds to `ClangCL` (`/O2 /clang:-O3`), added `8051` direct XRAM fast-memory paths on both Master and Slave `8031` cores, and removed `boardMutex_` locking and per-tick vector allocation from the 30 Hz UI timer.
+
 ## 0.3.7
 - Displayed the plugin version (`v0.3.7`) in the bottom-right corner of the hover bar, clear of hover text and the resize grip.
 

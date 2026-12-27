@@ -33,6 +33,9 @@ set_target_properties(sx240_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_include_directories(sx240_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(sx240_core PRIVATE /O2 /W3)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(sx240_core PRIVATE /clang:-O3)
+    endif()
 else()
     # Use -iquote so repo root's VERSION file never shadows C++ <version> on case-insensitive macOS
     target_compile_options(sx240_core PUBLIC "SHELL:-iquote ${CMAKE_CURRENT_SOURCE_DIR}")
@@ -127,6 +130,12 @@ if(SX240_BUILD_PLUGIN)
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_REPORT_APP_USAGE=0)
+    if(MSVC)
+        target_compile_options(OpenAMSX240 PRIVATE /O2)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(OpenAMSX240 PRIVATE /clang:-O3)
+        endif()
+    endif()
     target_link_libraries(OpenAMSX240
         PRIVATE
             sx240_core
