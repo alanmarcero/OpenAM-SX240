@@ -13,4 +13,4 @@ This project and its compiled plugin/standalone binaries are distributed under t
   - **FLAC / Ogg Vorbis** — BSD-3-Clause License (Copyright (C) Xiph.Org Foundation).
   - **HarfBuzz** — Old MIT License; **SheenBidi** — Apache License 2.0.
 - **CLAP & `clap-juce-extensions`** (`https://github.com/free-audio/clap-juce-extensions`, `https://github.com/free-audio/clap`) — Copyright (c) 2019-2024 Paul Walker and contributors; Copyright (c) 2014-2024 Alexandre Bique and contributors (`MIT License`, full text in [licenses/CLAP-MIT.txt](licenses/CLAP-MIT.txt)).
-- **Shared Suite Modules (`src/suite/`, `cmake/OpenAMSuite.cmake`)** — Files carrying `SPDX-License-Identifier: MPL-2.0` (including `SectionZoom.h`, Copyright (C) 2026 swtdr34mz) are combined into this Larger Work under **AGPL-3.0** pursuant to **Mozilla Public License 2.0 Section 3.3** (`https://mozilla.org/MPL/2.0/`).
+- **Shared Suite Modules (`src/suite/`, `cmake/OpenAMSuite.cmake`)** — Files carrying `SPDX-License-Identifier: MPL-2.0` are combined into this Larger Work under **AGPL-3.0** pursuant to **Mozilla Public License 2.0 Section 3.3** (`https://mozilla.org/MPL/2.0/`).
