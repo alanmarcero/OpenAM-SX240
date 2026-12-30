@@ -1,5 +1,9 @@
 # OpenAM-SX240 changes
 
+## 0.3.9
+- Added top-level `MIDI Learn` / `Cancel MIDI Learn` and `MIDI Unlearn (CC N)` items to every parameter right-click menu (front-panel faders, all 26 APVTS-backed parameter matrix cells, Analog Unison controls, and the `PARAMS` overlay), plus an in-editor MIDI Learn status and confirmation banner (Esc or click to cancel) and live hover-bar learn status.
+- Guarded Channel Mode Messages (CC 120-127) so DAW transport stop never hijacks armed MIDI Learn, and wired all 7 Analog Unison parameters through live `MidiCcMapping` reads in both DSP and UI.
+
 ## 0.3.8
 - Switched Windows builds to `ClangCL` (`/O2 /clang:-O3`), added `8051` direct XRAM fast-memory paths on both Master and Slave `8031` cores, and removed `boardMutex_` locking and per-tick vector allocation from the 30 Hz UI timer.
 

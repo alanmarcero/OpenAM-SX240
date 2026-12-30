@@ -249,8 +249,10 @@ OpenAmSx240Editor::OpenAmSx240Editor(OpenAmSx240Processor& proc)
     addAndMakeVisible(hoverBar_);
 
     panel_.onHoverInfo = [this](const juce::String& n, const juce::String& v, int cc, bool lck, bool lrn, const juce::String& d) {
-        if (n.isEmpty()) hoverBar_.clearInfo();
-        else             hoverBar_.setInfo(n, v, cc, lck, lrn, d);
+        if (processor_.midiCc().isLearning())
+            return;
+        if (n.isEmpty()) { hoverBar_.clearInfo(); return; }
+        hoverBar_.setInfo(n, v, cc, lck, lrn, d);
     };
     panel_.onToggleParamOverlay = [this] { toggleParamOverlay(); };
 
@@ -412,8 +414,10 @@ void OpenAmSx240Editor::toggleParamOverlay() {
         },
         processor_.getExtendedSettings().scrollWheelEnabled,
         [this](const juce::String& n, const juce::String& v, int cc, bool lck, bool lrn, const juce::String& d) {
-            if (n.isEmpty()) hoverBar_.clearInfo();
-            else             hoverBar_.setInfo(n, v, cc, lck, lrn, d);
+            if (processor_.midiCc().isLearning())
+                return;
+            if (n.isEmpty()) { hoverBar_.clearInfo(); return; }
+            hoverBar_.setInfo(n, v, cc, lck, lrn, d);
         });
     addAndMakeVisible(*paramOverlay_);
     resized();
@@ -598,6 +602,15 @@ void OpenAmSx240Editor::toggleExtendedSettingsOverlay() {
 }
 
 void OpenAmSx240Editor::timerCallback() {
+    if (processor_.midiCc().isLearning()) {
+        hoverBar_.setInfo(processor_.midiCc().learningDisplayName(), "", -1, false, true,
+                          "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+        wasLearning_ = true;
+    }
+    if (!processor_.midiCc().isLearning() && wasLearning_) {
+        wasLearning_ = false;
+        hoverBar_.clearInfo();
+    }
     if (!suiteToolbar_) return;
     const auto s = processor_.getUiSnapshot();
     suiteToolbar_->setPatchDisplay(processor_.getProgramName(s.currentProgram), processor_.isPatchDirty());
@@ -689,6 +702,7 @@ void OpenAmSx240Editor::focusLost(FocusChangeType /*cause*/) {
 bool OpenAmSx240Editor::keyPressed(const juce::KeyPress& key) {
     if (juce::Component::getCurrentlyModalComponent() != nullptr) return false;
     if (key == juce::KeyPress::escapeKey) {
+        if (processor_.midiCc().isLearning()) { processor_.midiCc().cancelLearn(); return true; }
         stopAuditionAndPerformance();
         if (patchBrowser_ != nullptr) { setBrowserOverlayVisible(false); return true; }
         if (settingsDialog_ != nullptr) { setSettingsOverlayVisible(false); return true; }

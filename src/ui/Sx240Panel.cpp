@@ -23,53 +23,54 @@ struct ParamCellInfo {
     uint8_t ledBit;
     bool cyanFrame;
     uint8_t iconKind;
+    const char* paramId;
 };
 
 // Exact 42-parameter SX-240 matrix (Master ROM 0x22FC & 0x2060..0x22DF)
 constexpr ParamCellInfo kParamCells[42] = {
-    { "CHORD",  "MEMORY", 6, 7, false, 0 },
-    { "KYBD",   "ASSIGN", 5, 7, false, 0 },
-    { "PORTA",  "SPEED",  1, 7, false, 0 },
-    { "SAW",    "",       6, 6, true,  1 },
-    { "PULSE",  "",       5, 6, true,  2 },
-    { "PW/PWM", "",       1, 6, true,  0 },
-    { "SUB",    "OSC",    6, 5, true,  0 },
-    { "COARSE", "",       1, 4, true,  0 },
-    { "FINE",   "",       1, 5, true,  0 },
-    { "LEVEL",  "NOISE",  1, 3, true,  0 },
-    { "BRASS",  "",       6, 4, true,  0 },
-    { "CUTOFF", "",       1, 2, false, 0 },
-    { "RESO",   "",       1, 1, false, 0 },
-    { "EG",     "",       1, 0, false, 0 },
-    { "KCV",    "",       2, 7, false, 0 },
-    { "LFO",    "",       2, 6, false, 0 },
-    { "BENDER", "",       2, 5, false, 0 },
-    { "LFO",    "",       2, 4, true,  0 },
-    { "EG",     "",       2, 3, true,  0 },
-    { "HPF",    "",       2, 2, false, 0 },
-    { "ENSEM",  "",       6, 3, false, 0 },
+    { "CHORD",  "MEMORY", 6, 7, false, 0, nullptr },
+    { "KYBD",   "ASSIGN", 5, 7, false, 0, nullptr },
+    { "PORTA",  "SPEED",  1, 7, false, 0, "porta_speed" },
+    { "SAW",    "",       6, 6, true,  1, nullptr },
+    { "PULSE",  "",       5, 6, true,  2, nullptr },
+    { "PW/PWM", "",       1, 6, true,  0, "dco1_pw" },
+    { "SUB",    "OSC",    6, 5, true,  0, nullptr },
+    { "COARSE", "",       1, 4, true,  0, "dco2_coarse" },
+    { "FINE",   "",       1, 5, true,  0, "dco2_fine" },
+    { "LEVEL",  "NOISE",  1, 3, true,  0, "noise" },
+    { "BRASS",  "",       6, 4, true,  0, nullptr },
+    { "CUTOFF", "",       1, 2, false, 0, "vcf_cutoff" },
+    { "RESO",   "",       1, 1, false, 0, "vcf_res" },
+    { "EG",     "",       1, 0, false, 0, "vcf_eg_amt" },
+    { "KCV",    "",       2, 7, false, 0, "vcf_kcv" },
+    { "LFO",    "",       2, 6, false, 0, "vcf_lfo" },
+    { "BENDER", "",       2, 5, false, 0, nullptr },
+    { "LFO",    "",       2, 4, true,  0, "vca_lfo" },
+    { "EG",     "",       2, 3, true,  0, "vca_amt" },
+    { "HPF",    "",       2, 2, false, 0, "hpf" },
+    { "ENSEM",  "",       6, 3, false, 0, "ensemble" },
 
-    { "SPLIT",  "ASSIGN", 5, 5, false, 0 },
-    { "BEAT",   "",       5, 4, false, 0 },
-    { "TEMPO",  "",       3, 7, false, 0 },
-    { "RANGE",  "",       5, 3, true,  0 },
-    { "LFO",    "",       3, 6, true,  0 },
-    { "AUTO",   "BEND",   3, 5, true,  0 },
-    { "BENDER", "",       3, 4, true,  0 },
-    { "DCO 2",  "ON/OFF", 6, 2, true,  0 },
-    { "SPEED",  "",       3, 3, false, 0 },
-    { "DELAY",  "",       3, 2, false, 0 },
-    { "WAVE",   "FORM",   5, 2, false, 0 },
-    { "REVERSE","",       6, 1, false, 0 },
-    { "ATTACK", "",       3, 1, false, 0 },
-    { "DECAY",  "",       3, 0, false, 0 },
-    { "SUSTAIN","",       4, 7, false, 0 },
-    { "RELEASE","",       4, 6, false, 0 },
-    { "LFO",    "TRIG",   6, 0, false, 0 },
-    { "ATTACK", "",       4, 5, true,  0 },
-    { "DECAY",  "",       4, 4, true,  0 },
-    { "SUSTAIN","",       4, 3, true,  0 },
-    { "RELEASE","",       4, 2, true,  0 }
+    { "SPLIT",  "ASSIGN", 5, 5, false, 0, nullptr },
+    { "BEAT",   "",       5, 4, false, 0, nullptr },
+    { "TEMPO",  "",       3, 7, false, 0, nullptr },
+    { "RANGE",  "",       5, 3, true,  0, nullptr },
+    { "LFO",    "",       3, 6, true,  0, "dco_lfo" },
+    { "AUTO",   "BEND",   3, 5, true,  0, "auto_bend" },
+    { "BENDER", "",       3, 4, true,  0, nullptr },
+    { "DCO 2",  "ON/OFF", 6, 2, true,  0, nullptr },
+    { "SPEED",  "",       3, 3, false, 0, "lfo_speed" },
+    { "DELAY",  "",       3, 2, false, 0, "lfo_delay" },
+    { "WAVE",   "FORM",   5, 2, false, 0, nullptr },
+    { "REVERSE","",       6, 1, false, 0, nullptr },
+    { "ATTACK", "",       3, 1, false, 0, "vcf_atk" },
+    { "DECAY",  "",       3, 0, false, 0, "vcf_dec" },
+    { "SUSTAIN","",       4, 7, false, 0, "vcf_sus" },
+    { "RELEASE","",       4, 6, false, 0, "vcf_rel" },
+    { "LFO",    "TRIG",   6, 0, false, 0, nullptr },
+    { "ATTACK", "",       4, 5, true,  0, "vca_atk" },
+    { "DECAY",  "",       4, 4, true,  0, "vca_dec" },
+    { "SUSTAIN","",       4, 3, true,  0, "vca_sus" },
+    { "RELEASE","",       4, 2, true,  0, "vca_rel" }
 };
 
 juce::Colour paramLedColour(uint8_t ledByte) {
@@ -324,6 +325,9 @@ Sx240Panel::Sx240Panel(OpenAmSx240Processor& proc)
     unisonStrip_.onUndoCheckpoint = [this](const char* lbl) {
         proc_.pushUndoSnapshot(lbl);
         proc_.markSessionStateDirty();
+    };
+    unisonStrip_.valueReader = [this](const std::atomic<float>* raw) {
+        return proc_.midiCc().valueFor(raw);
     };
     addAndMakeVisible(unisonStrip_);
     buildGeometry();
@@ -1586,7 +1590,11 @@ void Sx240Panel::mouseDown(const juce::MouseEvent& e) {
         proc_.uiSetLowerVolume(sliderDragNorm_);
         return;
     }
-    if (contextClick) return;
+    if (contextClick) {
+        if (const int pc = hitTestParamCell(p); pc >= 0 && kParamCells[pc].paramId != nullptr)
+            proc_.midiCc().showMenu(kParamCells[pc].paramId, *this, logicalToScreenRect(paramCellRects_[size_t(pc)]));
+        return;
+    }
 
     if (const int u = hitTestUtilButton(p); u >= 0) {
         handleUtilAction(utilButtons_[size_t(u)].id);
@@ -1793,6 +1801,15 @@ void Sx240Panel::mouseMove(const juce::MouseEvent& e) {
         return;
     }
     if (np >= 0) {
+        if (const char* pid = kParamCells[np].paramId; pid != nullptr) {
+            juce::String valStr;
+            if (auto* param = proc_.apvts().getParameter(pid))
+                valStr = param->getText(param->convertTo0to1(proc_.midiCc().valueFor(pid)), 32);
+            emitHover(paramCellName(np), valStr,
+                      proc_.midiCc().assignment(pid), proc_.midiCc().isLocked(pid),
+                      proc_.midiCc().isLearning(pid), "Click to select, right-click for MIDI Learn / Lock");
+            return;
+        }
         emitHover("SX-240 Parameter", paramCellName(np), -1, false, false, "Click to select parameter on the front panel");
         return;
     }

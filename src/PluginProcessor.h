@@ -387,6 +387,7 @@ private:
 
     std::array<std::atomic<float>, 28> lastRtParams_{};
     std::array<const MidiCcMapping::Entry*, 28> ccRtEntries_{};
+    std::array<const MidiCcMapping::Entry*, 7> unisonCcEntries_{};
     uint64_t lastUndoHash_ = 0;
     int lastObservedHwProg_ = -1;
     std::array<uint8_t, 70> lastSyncedUpper_{};
@@ -401,7 +402,6 @@ private:
     juce::AudioProcessorValueTreeState apvts_;
     MidiCcMapping midiCc_;
     suite::AnalogUnisonEnsemble unisonEnsemble_;
-    suite::AnalogUnisonParamRefs unisonRefs_;
     suite::SafetyLimiter safetyLimiter_;
     std::array<float, suite::SafetyLimiter::kRingSize> upperDelayRing_{};
     std::array<float, suite::SafetyLimiter::kRingSize> lowerDelayRing_{};

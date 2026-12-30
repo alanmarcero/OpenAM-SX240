@@ -275,7 +275,6 @@ OpenAmSx240Processor::OpenAmSx240Processor()
     }
     extSettings_.loadDefaults("OpenAM-SX240");
     rtSettingsBuf_.publish(extSettings_.rt);
-    unisonRefs_.bind(apvts_);
     unisonEnsemble_.prepare(48000.0);
     safetyLimiter_.prepare(48000.0);
     safetyLimiter_.setMode(suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode));
@@ -295,8 +294,9 @@ OpenAmSx240Processor::OpenAmSx240Processor()
         ccRtEntries_[2 + i] = midiCc_.findEntry(kCcParams[i].id);
         lastRtParams_[2 + i].store(apvts_.getRawParameterValue(kCcParams[i].id)->load(), std::memory_order_relaxed);
     }
-    for (const char* uid : kUnisonParamIds) {
-        apvts_.addParameterListener(uid, this);
+    for (size_t i = 0; i < 7; ++i) {
+        apvts_.addParameterListener(kUnisonParamIds[i], this);
+        unisonCcEntries_[i] = midiCc_.findEntry(kUnisonParamIds[i]);
     }
 
     board_.setMidiOutCallback([this](uint8_t byte) {
@@ -1708,7 +1708,14 @@ void OpenAmSx240Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     syncLiveBoard0EditsLocked();
     updateExtraBoardSleepLocked(numSamples);
 
-    const auto unisonParams = unisonRefs_.read();
+    suite::AnalogUnisonEnsemble::Params unisonParams;
+    unisonParams.enabled = MidiCcMapping::valueForEntry(unisonCcEntries_[0]) >= 0.5f;
+    unisonParams.model = std::clamp(static_cast<int>(std::lround(MidiCcMapping::valueForEntry(unisonCcEntries_[1]))), 0, 2);
+    unisonParams.voices = std::clamp(static_cast<int>(std::lround(MidiCcMapping::valueForEntry(unisonCcEntries_[2]))), 2, 12);
+    unisonParams.detuneCents = std::clamp(MidiCcMapping::valueForEntry(unisonCcEntries_[3]), 0.0f, 50.0f);
+    unisonParams.spread = std::clamp(MidiCcMapping::valueForEntry(unisonCcEntries_[4]) * 0.01f, 0.0f, 1.0f);
+    unisonParams.body = std::clamp(MidiCcMapping::valueForEntry(unisonCcEntries_[5]) * 0.01f, 0.0f, 1.0f);
+    unisonParams.vintage = std::clamp(MidiCcMapping::valueForEntry(unisonCcEntries_[6]) * 0.01f, 0.0f, 1.0f);
     if (isStereoMain) {
         unisonEnsemble_.process(outL, outR, numSamples, unisonParams);
     } else {

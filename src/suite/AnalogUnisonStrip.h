@@ -127,17 +127,25 @@ struct AnalogUnisonParamRefs
         vintage = apvts.getRawParameterValue(kParamUnisonVintage);
     }
 
-    AnalogUnisonEnsemble::Params read() const noexcept
+    template <typename ReadFn>
+    AnalogUnisonEnsemble::Params readWith(ReadFn &&get) const noexcept
     {
         AnalogUnisonEnsemble::Params p;
-        p.enabled = (on != nullptr) && (on->load(std::memory_order_relaxed) >= 0.5f);
-        p.model = (model != nullptr) ? std::clamp(static_cast<int>(std::lround(model->load(std::memory_order_relaxed))), 0, 2) : 1;
-        p.voices = (voices != nullptr) ? std::clamp(static_cast<int>(std::lround(voices->load(std::memory_order_relaxed))), 2, 12) : 4;
-        p.detuneCents = (detune != nullptr) ? std::clamp(detune->load(std::memory_order_relaxed), 0.0f, 50.0f) : 14.0f;
-        p.spread = (spread != nullptr) ? std::clamp(spread->load(std::memory_order_relaxed) * 0.01f, 0.0f, 1.0f) : 0.75f;
-        p.body = (body != nullptr) ? std::clamp(body->load(std::memory_order_relaxed) * 0.01f, 0.0f, 1.0f) : 1.0f;
-        p.vintage = (vintage != nullptr) ? std::clamp(vintage->load(std::memory_order_relaxed) * 0.01f, 0.0f, 1.0f) : 1.0f;
+        p.enabled = (on != nullptr) && (get(on) >= 0.5f);
+        p.model = (model != nullptr) ? std::clamp(static_cast<int>(std::lround(get(model))), 0, 2) : 1;
+        p.voices = (voices != nullptr) ? std::clamp(static_cast<int>(std::lround(get(voices))), 2, 12) : 4;
+        p.detuneCents = (detune != nullptr) ? std::clamp(get(detune), 0.0f, 50.0f) : 14.0f;
+        p.spread = (spread != nullptr) ? std::clamp(get(spread) * 0.01f, 0.0f, 1.0f) : 0.75f;
+        p.body = (body != nullptr) ? std::clamp(get(body) * 0.01f, 0.0f, 1.0f) : 1.0f;
+        p.vintage = (vintage != nullptr) ? std::clamp(get(vintage) * 0.01f, 0.0f, 1.0f) : 1.0f;
         return p;
+    }
+
+    AnalogUnisonEnsemble::Params read() const noexcept
+    {
+        return readWith([](const std::atomic<float> *raw) noexcept {
+            return raw->load(std::memory_order_relaxed);
+        });
     }
 };
 
@@ -211,6 +219,7 @@ public:
     std::function<void(juce::Component &anchor)> onAnalogMidiMenu;
     std::function<void(const char *label)> onUndoCheckpoint;
     std::function<juce::Font(float heightPx, bool mono)> fontProvider;
+    std::function<float(const std::atomic<float> *raw)> valueReader;
 
     void setTheme(const Theme &t)
     {
@@ -225,7 +234,8 @@ public:
 
     void syncFromProcessor()
     {
-        const auto next = refs_.read();
+        const auto next = valueReader ? refs_.readWith([this](const std::atomic<float> *raw) { return valueReader(raw); })
+                                      : refs_.read();
         const bool changed = (next.enabled != cached_.enabled)
                           || (next.model != cached_.model)
                           || (next.voices != cached_.voices)
@@ -258,7 +268,8 @@ public:
 
     void buildAnalogModeMenu(juce::PopupMenu &menu) const
     {
-        const auto cur = refs_.read();
+        const auto cur = valueReader ? refs_.readWith([this](const std::atomic<float> *raw) { return valueReader(raw); })
+                                     : refs_.read();
         menu.addSectionHeader("UNISON MODEL");
         menu.addItem(101, "Classic Digital", true, cur.model == 0);
         menu.addItem(102, "Analog 60% (Calibrated)", true, cur.model == 1);

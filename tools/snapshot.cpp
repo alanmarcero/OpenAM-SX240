@@ -1134,6 +1134,83 @@ int runUiSuiteVerification(OpenAmSx240Processor& proc) {
         pump(4);
     }
 
+    // 10. Interactive MIDI Learn: arm, ignore CC 120/121/123, capture CC 0-119 through processBlock,
+    //     immediate value apply, flushHostNotification(), unlearn, unison CC routing, and banner + Esc cancel.
+    {
+        auto mlProc = std::make_unique<OpenAmSx240Processor>();
+        mlProc->setPlayConfigDetails(0, 2, 48000.0, 256);
+        mlProc->prepareToPlay(48000.0, 256);
+        std::unique_ptr<OpenAmSx240Editor> mlEd(static_cast<OpenAmSx240Editor*>(mlProc->createEditor()));
+        auto* cutParam = mlProc->apvts().getParameter("vcf_cutoff");
+        if (cutParam != nullptr)
+            cutParam->setValueNotifyingHost(cutParam->convertTo0to1(40.0f));
+        const int baseChildren = mlEd->getNumChildComponents();
+        mlProc->midiCc().startLearn("vcf_cutoff", mlEd.get());
+        const bool armedOk = mlProc->midiCc().isLearning("vcf_cutoff")
+                          && cutParam != nullptr
+                          && mlProc->midiCc().learningDisplayName() == cutParam->getName(64)
+                          && mlEd->getNumChildComponents() == baseChildren + 1;
+
+        juce::AudioBuffer<float> buf(2, 256);
+        juce::MidiBuffer modeMsgs;
+        modeMsgs.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+        modeMsgs.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 1);
+        modeMsgs.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 2);
+        mlProc->processBlock(buf, modeMsgs);
+        const bool ignoredModeMsgs = mlProc->midiCc().isLearning("vcf_cutoff")
+                                  && mlProc->midiCc().assignment("vcf_cutoff") == -1;
+
+        juce::MidiBuffer learnCc0;
+        learnCc0.addEvent(juce::MidiMessage::controllerEvent(1, 0, 127), 0);
+        mlProc->processBlock(buf, learnCc0);
+        const bool learnedCc0 = !mlProc->midiCc().isLearning()
+                             && mlProc->midiCc().assignment("vcf_cutoff") == 0
+                             && mlProc->midiCc().hasMapping(0)
+                             && juce::roundToInt(mlProc->midiCc().valueFor("vcf_cutoff")) == 99
+                             && mlProc->midiCc().flushHostNotification()
+                             && !mlProc->midiCc().flushHostNotification();
+
+        mlProc->midiCc().startLearn("vcf_cutoff", mlEd.get());
+        juce::MidiBuffer learnCc74;
+        learnCc74.addEvent(juce::MidiMessage::controllerEvent(1, 74, 0), 0);
+        mlProc->processBlock(buf, learnCc74);
+        const bool learnedCc74 = !mlProc->midiCc().isLearning()
+                              && mlProc->midiCc().assignment("vcf_cutoff") == 74
+                              && juce::roundToInt(mlProc->midiCc().valueFor("vcf_cutoff")) == 0
+                              && mlProc->midiCc().flushHostNotification()
+                              && !mlProc->midiCc().hasMapping(0);
+
+        mlProc->midiCc().assignCc("vcf_cutoff", -1);
+        const bool unlearnedOk = mlProc->midiCc().assignment("vcf_cutoff") == -1
+                              && !mlProc->midiCc().hasMapping(74)
+                              && juce::roundToInt(mlProc->midiCc().valueFor("vcf_cutoff")) == 40;
+
+        // Analog Unison CC learn routes directly through MidiCcMapping.
+        mlProc->midiCc().startLearn(suite::kParamUnisonOn, mlEd.get());
+        juce::MidiBuffer learnUnison;
+        learnUnison.addEvent(juce::MidiMessage::controllerEvent(1, 103, 127), 0);
+        mlProc->processBlock(buf, learnUnison);
+        const bool unisonOk = mlProc->midiCc().assignment(suite::kParamUnisonOn) == 103
+                           && mlProc->midiCc().valueFor(suite::kParamUnisonOn) >= 0.5f;
+        mlProc->midiCc().assignCc(suite::kParamUnisonOn, -1);
+
+        // Esc cancels MIDI Learn and detaches the banner without closing an open overlay.
+        mlProc->midiCc().cancelLearn();
+        mlEd->setParamOverlayVisible(true);
+        const int overlayChildren = mlEd->getNumChildComponents();
+        mlProc->midiCc().startLearn("vcf_cutoff", mlEd.get());
+        const bool bannerWithOverlay = mlEd->getNumChildComponents() == overlayChildren + 1;
+        const bool escConsumed = mlEd->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
+        const bool escCancelled = escConsumed
+                               && !mlProc->midiCc().isLearning()
+                               && mlEd->getNumChildComponents() == overlayChildren;
+        mlEd->setParamOverlayVisible(false);
+
+        check(armedOk && ignoredModeMsgs && learnedCc0 && learnedCc74
+                  && unlearnedOk && unisonOk && bannerWithOverlay && escCancelled,
+              "MIDI Learn ignores CC 120/121/123, captures CC 0-119 with immediate apply, flushHostNotification, unlearn, unison CC, and Esc banner cancel");
+    }
+
     std::printf("SX240 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
     return fails;
 }
